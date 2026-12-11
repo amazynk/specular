@@ -5,11 +5,11 @@
 //! suffix or is skipped); a name that would be the source itself is refused.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use specular_convert::exif::Exif;
-use specular_convert::{Conflict, Failure, MetaMode, NameFacts, Pattern, write};
+use specular_convert::{Conflict, Failure, MetaMode, NameFacts, Pattern, PixelUpscaler, write};
 use specular_core::CancelToken;
 
 use super::preset::{Depth, FileFormat, Preset};
@@ -397,6 +397,24 @@ pub fn run(
     cancel: &CancelToken,
     progress: &(dyn Fn(&Progress) + Sync),
 ) -> Report {
+    run_with(
+        device, queue, budget, jobs, preset, registry, cancel, progress, None,
+    )
+}
+
+/// [`run`], with an optional Local AI [`PixelUpscaler`].
+#[allow(clippy::too_many_arguments)]
+pub fn run_with(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    budget: Budget,
+    jobs: Vec<Job>,
+    preset: &Preset,
+    registry: &specular_decode::Registry,
+    cancel: &CancelToken,
+    progress: &(dyn Fn(&Progress) + Sync),
+    upscaler: Option<Arc<dyn PixelUpscaler>>,
+) -> Report {
     let t0 = Instant::now();
     let preset = preset.clone().normalised();
     let n = jobs.len();
@@ -557,7 +575,16 @@ pub fn run(
                 report_progress(0, 0, 0, Some(f));
                 !cancel.is_cancelled()
             };
-            match render_job(&mut exporter, job, read, noise, &preset, &mut part) {
+            match render_job_with(
+                &mut exporter,
+                job,
+                read,
+                noise,
+                &preset,
+                upscaler.as_deref(),
+                cancel,
+                &mut part,
+            ) {
                 Ok((img, bytes)) => {
                     timing.source_ms = img.stats.source_ms;
                     timing.render_ms = img.stats.render_ms;
@@ -611,6 +638,22 @@ pub fn render_job(
     preset: &Preset,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<(Exported, Vec<u8>), Failure> {
+    let cancel = CancelToken::new();
+    render_job_with(exporter, job, read, noise, preset, None, &cancel, progress)
+}
+
+/// [`render_job`], with an optional Local AI [`PixelUpscaler`].
+#[allow(clippy::too_many_arguments)]
+pub fn render_job_with(
+    exporter: &mut Exporter,
+    job: &Job,
+    read: Read,
+    noise: Option<crate::ops::detail::RawNoise>,
+    preset: &Preset,
+    upscaler: Option<&dyn PixelUpscaler>,
+    cancel: &CancelToken,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<(Exported, Vec<u8>), Failure> {
     exporter.raw_noise = noise;
     let mut edit = job.edit.clone();
     if let Some(xy) = read.as_shot {
@@ -643,13 +686,15 @@ pub fn render_job(
     ));
     // Borders and watermark, on every kind of export (a watermark that cannot be
     // drawn is left out).
-    super::hdr::render_framed(
+    super::hdr::render_framed_with(
         exporter,
         read.input,
         &edit,
         orient,
         preset,
         Some(&vars),
+        upscaler,
+        cancel,
         progress,
     )
     .map(|img| (img, read.bytes))

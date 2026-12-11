@@ -16,6 +16,26 @@ use crate::{DType, Error};
 /// return exactly that shape (f32 or f16).
 pub trait Weights {
     fn get(&mut self, name: &str, shape: &[usize]) -> Result<Tensor, Error>;
+
+    /// Reads an `I64` index tensor (such as DAT's `relative_position_index`).
+    fn get_i64(&mut self, name: &str, _shape: &[usize]) -> Result<Vec<i64>, Error> {
+        Err(Error::Weights(format!(
+            "{name:?}: I64 tensors not supported by this weights source"
+        )))
+    }
+}
+
+fn check_i64(
+    name: &str,
+    (vals, got): (Vec<i64>, Vec<usize>),
+    shape: &[usize],
+) -> Result<Vec<i64>, Error> {
+    if got != shape {
+        return Err(Error::Weights(format!(
+            "{name:?} is {got:?}, the model wants {shape:?}"
+        )));
+    }
+    Ok(vals)
 }
 
 fn check(name: &str, t: Tensor, shape: &[usize]) -> Result<Tensor, Error> {
@@ -32,11 +52,19 @@ impl Weights for SafeTensors<'_> {
     fn get(&mut self, name: &str, shape: &[usize]) -> Result<Tensor, Error> {
         check(name, self.tensor(name)?, shape)
     }
+
+    fn get_i64(&mut self, name: &str, shape: &[usize]) -> Result<Vec<i64>, Error> {
+        check_i64(name, self.i64(name)?, shape)
+    }
 }
 
 impl Weights for SafeTensorsFile {
     fn get(&mut self, name: &str, shape: &[usize]) -> Result<Tensor, Error> {
         check(name, self.tensor(name)?, shape)
+    }
+
+    fn get_i64(&mut self, name: &str, shape: &[usize]) -> Result<Vec<i64>, Error> {
+        check_i64(name, self.i64(name)?, shape)
     }
 }
 
@@ -96,6 +124,13 @@ impl Weights for RandomWeights {
         } else {
             t
         })
+    }
+
+    fn get_i64(&mut self, name: &str, shape: &[usize]) -> Result<Vec<i64>, Error> {
+        let n = numel(shape).ok_or(Error::Shape("weight size overflows".into()))?;
+        let mut rng = Rng::new(self.seed ^ name_hash(name));
+        // Indices in 0..7 are always valid even for small test window shapes (≥ 2×4 → 21 offsets).
+        Ok((0..n).map(|_| (rng.unit() * 7.0) as i64).collect())
     }
 }
 

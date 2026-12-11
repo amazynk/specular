@@ -81,6 +81,7 @@ fn converted_models_are_pinned() {
                     | Feature::Denoise
                     | Feature::Remove
                     | Feature::Depth
+                    | Feature::Upscale
             ) && m.runtime.convert.is_some()
         })
         .collect();

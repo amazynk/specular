@@ -44,10 +44,12 @@ pub enum Feature {
     Remove,
     /// Develop's depth tools (lens blur, relight, depth masks): a monocular depth network.
     Depth,
+    /// Image upscaling and compression repair (SRVGGNetCompact, RealPLKSR, RRDBNet, DAT-2).
+    Upscale,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 9] = [
+    pub const ALL: [Feature; 10] = [
         Feature::Search,
         Feature::Text,
         Feature::Culling,
@@ -57,6 +59,7 @@ impl Feature {
         Feature::Denoise,
         Feature::Remove,
         Feature::Depth,
+        Feature::Upscale,
     ];
 
     /// Stable id: the manifest's `feature`, the library's table set, the settings key.
@@ -71,6 +74,7 @@ impl Feature {
             Feature::Denoise => "denoise",
             Feature::Remove => "remove",
             Feature::Depth => "depth",
+            Feature::Upscale => "upscale",
         }
     }
 
@@ -1122,7 +1126,8 @@ dims = 512
                 Feature::Masks,
                 Feature::Denoise,
                 Feature::Remove,
-                Feature::Depth
+                Feature::Depth,
+                Feature::Upscale
             ]
         );
         // Denoise: FFDNet colour.

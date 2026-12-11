@@ -447,6 +447,31 @@ fn parallel<T: Send + 'static>(
     out
 }
 
+/// An optional pixel upscaler or compression repairer plugged in by the app (Local AI).
+///
+/// Receives upright straight sRGB8 RGBA (`w × h × 4` bytes) and the requested display target
+/// `(target_w, target_h)`. Returning `Ok(Some((rgba, uw, uh)))` replaces the pixels before final
+/// resampling to `(target_w, target_h)` and encoding; returning `Ok(None)` falls back to classic
+/// resampling.
+pub trait PixelUpscaler: Send + Sync {
+    /// Whether this upscaler applies to a displayed image of size `(w, h)` targeting
+    /// `(target_w, target_h)` (default: only when enlarging).
+    fn applies(&self, w: u32, h: u32, target_w: u32, target_h: u32) -> bool {
+        target_w > w || target_h > h
+    }
+
+    /// Upscales or repairs upright straight sRGB8 RGBA pixels (`w × h × 4` bytes).
+    fn upscale_rgba8(
+        &self,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        target_w: u32,
+        target_h: u32,
+        cancel: &CancelToken,
+    ) -> Result<Option<(Vec<u8>, u32, u32)>, String>;
+}
+
 /// Converts `batch`, calling `progress` after each file (from worker threads). Blocks until
 /// done or cancelled; call it off the UI thread.
 pub fn run(
@@ -456,6 +481,19 @@ pub fn run(
     threads: usize,
     cancel: &CancelToken,
     progress: Arc<dyn Fn(&Progress) + Send + Sync>,
+) -> Report {
+    run_with(batch, registry, pool, threads, cancel, progress, None)
+}
+
+/// [`run`], with an optional Local AI [`PixelUpscaler`].
+pub fn run_with(
+    batch: Arc<Batch>,
+    registry: Arc<Registry>,
+    pool: &JobPool,
+    threads: usize,
+    cancel: &CancelToken,
+    progress: Arc<dyn Fn(&Progress) + Send + Sync>,
+    upscaler: Option<Arc<dyn PixelUpscaler>>,
 ) -> Report {
     let t0 = Instant::now();
     let n = batch.inputs.len();
@@ -566,7 +604,7 @@ pub fn run(
         .ok()
         .map(Arc::new);
     let results = {
-        let (b, r, plan, reserved, todo, counters, progress, encoders) = (
+        let (b, r, plan, reserved, todo, counters, progress, encoders, upscaler) = (
             batch.clone(),
             registry.clone(),
             plan.clone(),
@@ -575,6 +613,7 @@ pub fn run(
             counters.clone(),
             progress.clone(),
             encoders.clone(),
+            upscaler.clone(),
         );
         parallel(
             pool,
@@ -591,7 +630,18 @@ pub fn run(
                     let p = canonical(p);
                     p != own && reserved.contains(&p)
                 };
-                let one = || convert_one(&r, &b.inputs[i], &b.options, dir, name, &taken, c);
+                let one = || {
+                    convert_one(
+                        &r,
+                        &b.inputs[i],
+                        &b.options,
+                        dir,
+                        name,
+                        &taken,
+                        upscaler.as_deref(),
+                        c,
+                    )
+                };
                 // A decoder or encoder panic fails this file alone (counted as failed, not
                 // as cancelled), and the batch goes on.
                 let what = format!("convert {}", b.inputs[i].display());
@@ -733,9 +783,10 @@ fn convert_one(
     dir: &Path,
     name: &str,
     taken: &dyn Fn(&Path) -> bool,
+    upscaler: Option<&dyn PixelUpscaler>,
     cancel: &CancelToken,
 ) -> Outcome {
-    match convert_inner(registry, src, opts, dir, name, taken, cancel) {
+    match convert_inner(registry, src, opts, dir, name, taken, upscaler, cancel) {
         Ok(o) => o,
         Err(f) => Outcome::Failed(f),
     }
@@ -747,12 +798,27 @@ pub fn convert_bytes(
     opts: &Options,
     cancel: &CancelToken,
 ) -> Result<Option<Vec<u8>>, Failure> {
+    convert_bytes_with(session, opts, None, cancel)
+}
+
+/// [`convert_bytes`], with an optional Local AI [`PixelUpscaler`].
+pub fn convert_bytes_with(
+    session: &dyn Session,
+    opts: &Options,
+    upscaler: Option<&dyn PixelUpscaler>,
+    cancel: &CancelToken,
+) -> Result<Option<Vec<u8>>, Failure> {
     let info = session.info();
     let (dw, dh) = info.display_size();
     let (ow, oh) = output_size(dw, dh, opts.resize, opts.upscale);
     let swap = info.orientation.swaps_axes();
     let need = if swap { (oh, ow) } else { (ow, oh) };
-    let scale = decode_scale(info.scales, (info.width, info.height), need);
+    let wants_ai = upscaler.is_some_and(|u| u.applies(dw, dh, ow, oh));
+    let scale = if wants_ai {
+        1
+    } else {
+        decode_scale(info.scales, (info.width, info.height), need)
+    };
     let req = DecodeRequest {
         scale,
         region: None,
@@ -837,8 +903,99 @@ pub fn convert_bytes(
         },
         tone_map: !keep_hdr,
     };
-    let Ok(px) = pixels::render(&raster, &to_linear, &target, info.orientation, cancel) else {
-        return Ok(None);
+    let px = if let Some(up) = upscaler
+        && !keep_hdr
+        && up.applies(dw, dh, ow, oh)
+    {
+        let src_target = pixels::Target {
+            width: raster.width.max(1),
+            height: raster.height.max(1),
+            gray: false,
+            alpha: fmt.alpha(),
+            sixteen: false,
+            transfer: pixels::OutTransfer::Srgb,
+            tone_map: true,
+        };
+        let Ok(src_px) = pixels::render(&raster, &to_linear, &src_target, info.orientation, cancel)
+        else {
+            return Ok(None);
+        };
+        let rgba = match &src_px.samples {
+            pixels::Samples::Eight(v) if src_px.channels == 4 => v.clone(),
+            pixels::Samples::Eight(v) if src_px.channels == 3 => {
+                let mut out = Vec::with_capacity(v.len() / 3 * 4);
+                for c in v.chunks_exact(3) {
+                    out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+                out
+            }
+            _ => unreachable!("src_target renders 8-bit RGB or RGBA"),
+        };
+        let ai_res = match up.upscale_rgba8(&rgba, src_px.width, src_px.height, ow, oh, cancel) {
+            Ok(v) => v,
+            Err(_) if cancel.is_cancelled() => return Ok(None),
+            Err(e) => return Err(Failure::Decode(e)),
+        };
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        if let Some((up_rgba, uw, uh)) = ai_res {
+            let expected = (uw as usize)
+                .checked_mul(uh as usize)
+                .and_then(|n| n.checked_mul(4));
+            if uw == 0 || uh == 0 || expected != Some(up_rgba.len()) {
+                return Err(Failure::Decode(format!(
+                    "AI upscale produced invalid image {uw}×{uh} ({} bytes)",
+                    up_rgba.len()
+                )));
+            }
+            let up_raster = specular_core::Raster {
+                width: uw,
+                height: uh,
+                origin: (0, 0),
+                scale: 1,
+                layout: PixelLayout::Rgba,
+                planes: vec![specular_core::RasterPlane {
+                    width: uw,
+                    height: uh,
+                    stride: uw as usize * 4,
+                    data: up_rgba,
+                    h_div: 1,
+                    v_div: 1,
+                }],
+                truncated: false,
+            };
+            let final_target = pixels::Target {
+                width: ow.max(1),
+                height: oh.max(1),
+                gray,
+                alpha: fmt.alpha(),
+                sixteen,
+                transfer: pixels::OutTransfer::Srgb,
+                tone_map: false,
+            };
+            let Ok(px) = pixels::render(
+                &up_raster,
+                &pixels::ToLinear::Srgb,
+                &final_target,
+                specular_core::Orientation::NORMAL,
+                cancel,
+            ) else {
+                return Ok(None);
+            };
+            px
+        } else {
+            let Ok(px) = pixels::render(&raster, &to_linear, &target, info.orientation, cancel)
+            else {
+                return Ok(None);
+            };
+            px
+        }
+    } else {
+        let Ok(px) = pixels::render(&raster, &to_linear, &target, info.orientation, cancel) else {
+            return Ok(None);
+        };
+        px
     };
     drop(raster);
 
@@ -885,10 +1042,11 @@ fn convert_inner(
     dir: &Path,
     name: &str,
     taken: &dyn Fn(&Path) -> bool,
+    upscaler: Option<&dyn PixelUpscaler>,
     cancel: &CancelToken,
 ) -> Result<Outcome, Failure> {
     let session = open(registry, src)?;
-    let Some(bytes) = convert_bytes(session.as_ref(), opts, cancel)? else {
+    let Some(bytes) = convert_bytes_with(session.as_ref(), opts, upscaler, cancel)? else {
         return Ok(Outcome::Cancelled);
     };
     drop(session);

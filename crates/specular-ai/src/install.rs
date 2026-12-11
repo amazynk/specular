@@ -645,6 +645,7 @@ impl Store {
                     | Feature::Denoise
                     | Feature::Remove
                     | Feature::Depth
+                    | Feature::Upscale
             )
         {
             specular_library::ai::drop(conn, feature.id())?;
@@ -1030,13 +1031,14 @@ pub fn convert_download(
     dst: &Path,
     cancel: &dyn Fn() -> bool,
 ) -> Result<u64, specular_infer::Error> {
-    use specular_infer::{depth, lama, pecore, pt::PtFile, safetensors, sam, siglip};
+    use specular_infer::{depth, lama, pecore, pt::PtFile, safetensors, sam, siglip, upscale};
     let keep: &dyn Fn(&safetensors::TensorInfo) -> bool = match m.runtime.arch.as_deref() {
         Some("siglip") => &siglip::keep_f32,
         Some("pecore") => &pecore::keep_f32,
         Some("efficientsam") => &sam::keep_f32,
         Some("lama") => &lama::keep_f32,
         Some("depth-anything") => &depth::keep_f32,
+        Some("upscale") => &upscale::keep_f32,
         _ => &|_| false,
     };
     if m.runtime.format == "pt" {

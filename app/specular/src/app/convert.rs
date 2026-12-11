@@ -75,6 +75,7 @@ pub(super) enum Row {
     LongEdge,
     Percent,
     Upscale,
+    AiUpscale,
     Colour,
     Hdr,
     Metadata,
@@ -119,6 +120,57 @@ pub(super) struct Choices {
     pub s: Convert,
     pub sub_name: String,
     pub chosen: Option<PathBuf>,
+    /// Installed Local AI upscale models: `(manifest id, display name)`.
+    pub ai_models: Vec<(String, String)>,
+}
+
+/// Display label for the AI upscale stepper row (shared by Convert and Develop Export).
+pub(super) fn ai_upscale_value(on: bool, model: &str, models: &[(String, String)]) -> String {
+    if !on {
+        return t!("convert-ai-upscale-classic");
+    }
+    if models.is_empty() {
+        return t!("convert-ai-upscale-missing");
+    }
+    if model.is_empty() {
+        return if models.len() == 1 {
+            models[0].1.clone()
+        } else {
+            t!("convert-ai-upscale-default")
+        };
+    }
+    models
+        .iter()
+        .find(|(id, _)| id == model)
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| t!("convert-ai-upscale-default"))
+}
+
+/// Steps the AI upscale choice across Classic, AI (default), and each installed model.
+pub(super) fn step_ai_upscale(
+    on: &mut bool,
+    model: &mut String,
+    models: &[(String, String)],
+    d: i32,
+) {
+    let mut choices: Vec<(bool, String)> = vec![(false, String::new()), (true, String::new())];
+    if models.len() > 1 {
+        for (id, _) in models {
+            choices.push((true, id.clone()));
+        }
+    }
+    let cur = if !*on {
+        0
+    } else if model.is_empty() || models.len() <= 1 {
+        1
+    } else {
+        choices
+            .iter()
+            .position(|(o, id)| *o && id == model)
+            .unwrap_or(1)
+    };
+    let next = (cur as i32 + d).rem_euclid(choices.len() as i32) as usize;
+    (*on, *model) = choices[next].clone();
 }
 
 /// The next option of a setting enum, wrapping.
@@ -173,7 +225,13 @@ impl Choices {
             s,
             sub_name,
             chosen,
+            ai_models: Vec::new(),
         }
+    }
+
+    pub(super) fn with_ai_models(mut self, models: Vec<(String, String)>) -> Choices {
+        self.ai_models = models;
+        self
     }
 
     pub(super) fn format(&self) -> Format {
@@ -242,8 +300,11 @@ impl Choices {
         }
         if self.s.resize != ConvertResize::None {
             v.push(Row::Upscale);
+            if self.s.upscale {
+                v.push(Row::AiUpscale);
+            }
         }
-        debug_assert!(v.len() <= START_ROWS);
+        debug_assert!(v.len() <= START_ROWS + 1);
         v
     }
 
@@ -289,6 +350,12 @@ impl Choices {
             Row::LongEdge => s.long_edge = step_size(s.long_edge, d),
             Row::Percent => s.percent = step5(s.percent, d, 5, 400),
             Row::Upscale => s.upscale = !s.upscale,
+            Row::AiUpscale => step_ai_upscale(
+                &mut s.ai_upscale,
+                &mut s.ai_upscale_model,
+                &self.ai_models,
+                d,
+            ),
             Row::Colour => cycle(&mut s.colour, d),
             Row::Hdr => cycle(&mut s.hdr, d),
             Row::Metadata => cycle(&mut s.metadata, d),
@@ -528,12 +595,13 @@ pub(super) fn draw(
             preview,
             preedit,
         } => {
+            let rows_slot = START_ROWS.max(start.len()).max(end.len());
             let field_area = 22.0 * u + row_h + 8.0 + 20.0 * u;
             let w = (ww - 32.0).clamp(200.0, 820.0);
             let h = (2.0 * pad
                 + title.height
                 + 12.0
-                + START_ROWS as f32 * row_h
+                + rows_slot as f32 * row_h
                 + 14.0
                 + field_area
                 + 16.0
@@ -630,7 +698,7 @@ pub(super) fn draw(
             }
 
             // The name pattern and its preview.
-            let ny = rows_top + START_ROWS as f32 * row_h + 14.0;
+            let ny = rows_top + rows_slot as f32 * row_h + 14.0;
             let lab = text.layout(&t!("convert-name"), st.label, None, Align::Start);
             text.draw(
                 dl,
@@ -1259,6 +1327,7 @@ pub(super) fn row_label(row: Row) -> String {
         Row::LongEdge => t!("settings-convert-long-edge"),
         Row::Percent => t!("settings-convert-percent"),
         Row::Upscale => t!("settings-convert-upscale"),
+        Row::AiUpscale => t!("settings-convert-ai-upscale"),
         Row::Colour => t!("settings-convert-colour"),
         Row::Hdr => t!("settings-convert-hdr"),
         Row::Metadata => t!("settings-convert-metadata"),
@@ -1326,6 +1395,7 @@ fn row_value(c: &Choices, row: Row, source: &str) -> String {
         Row::Percent => t!("unit-percent", value = s.percent),
         Row::Upscale if s.upscale => t!("convert-on"),
         Row::Upscale => t!("convert-off"),
+        Row::AiUpscale => ai_upscale_value(s.ai_upscale, &s.ai_upscale_model, &c.ai_models),
         Row::Colour => option_label("colour", s.colour.as_str()),
         Row::Hdr => option_label("hdr", s.hdr.as_str()),
         Row::Metadata => option_label("metadata", s.metadata.as_str()),
@@ -1782,7 +1852,7 @@ impl App {
             sources,
             source: first,
             name: LineEdit::new(&s.pattern),
-            choices: Choices::new(s),
+            choices: Choices::new(s).with_ai_models(super::ai::upscale::model_options()),
             probe: None,
             probing: None,
             picking: None,
@@ -1895,6 +1965,10 @@ impl App {
             return;
         };
         let mut options = d.choices.options();
+        let ai_upscale = d.choices.s.resize != ConvertResize::None
+            && d.choices.s.upscale
+            && d.choices.s.ai_upscale;
+        let ai_model = d.choices.s.ai_upscale_model.clone();
         options.pattern = d.name.text().to_owned();
         let paths = d.sources[d.source].1.clone();
         let Ok(batch) = Batch::new(paths, options) else {
@@ -1909,6 +1983,10 @@ impl App {
         let (ptx, prx) = crossbeam_channel::unbounded();
         let (rtx, rrx) = crossbeam_channel::bounded(1);
         let registry = self.loader.registry();
+        let gpu = self
+            .gfx
+            .as_ref()
+            .map(|g| (g.gpu.device.clone(), g.gpu.queue.clone()));
         let wake = self.loader.waker();
         let c = cancel.clone();
         let total = batch.inputs.len();
@@ -1917,9 +1995,39 @@ impl App {
             batch.options.format.id()
         );
         self.loader.background("conv-batch", move |_| {
+            let upscaler = if ai_upscale {
+                match super::ai::upscale::make_upscaler(Some(&ai_model), gpu, threads) {
+                    Ok(up) => Some(up),
+                    Err(err) => {
+                        specular_log::warn!("convert: AI upscale: {err}");
+                        let report = Report {
+                            results: batch
+                                .inputs
+                                .iter()
+                                .cloned()
+                                .map(|p| {
+                                    (
+                                        p,
+                                        specular_convert::Outcome::Failed(Failure::Decode(
+                                            err.clone(),
+                                        )),
+                                    )
+                                })
+                                .collect(),
+                            cancelled: false,
+                            elapsed: Duration::ZERO,
+                        };
+                        let _ = rtx.send(report);
+                        wake();
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let pool = JobPool::background(threads, "conv-job");
             let w = wake.clone();
-            let report = specular_convert::run(
+            let report = specular_convert::run_with(
                 batch,
                 registry,
                 &pool,
@@ -1929,6 +2037,7 @@ impl App {
                     let _ = ptx.send((*p, None));
                     w();
                 }),
+                upscaler,
             );
             let _ = rtx.send(report);
             wake();

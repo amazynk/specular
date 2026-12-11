@@ -23,6 +23,7 @@
 //! - [`speech`]: the Speech feature's Whisper, for generated subtitles.
 //! - [`masks`]: the Masks feature's networks, for Develop's AI masks.
 //! - [`denoise`]: the Denoise feature's network, for Develop's AI denoise.
+//! - [`upscale`]: the Upscale feature's super-resolution and compression-repair networks.
 
 pub mod choose;
 pub mod denoise;
@@ -40,6 +41,7 @@ pub mod search;
 pub mod sideload;
 pub mod speech;
 pub mod transport;
+pub mod upscale;
 
 pub use choose::{MachineFacts, SizeChoice, Unfit};
 pub use manifest::{Feature, Manifest, Model, Offer, Tier, TierOffer};

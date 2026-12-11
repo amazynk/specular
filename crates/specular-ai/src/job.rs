@@ -419,7 +419,9 @@ fn work_of(feature: Feature, switching: bool) -> (work::Kind, work::Step) {
         Feature::Masks => (work::Kind::Download, work::Step::Downloading),
         // Nor Denoise: Develop runs it on the photo it shows or exports.
         Feature::Denoise => (work::Kind::Download, work::Step::Downloading),
-        Feature::Remove | Feature::Depth => (work::Kind::Download, work::Step::Downloading),
+        Feature::Remove | Feature::Depth | Feature::Upscale => {
+            (work::Kind::Download, work::Step::Downloading)
+        }
     }
 }
 

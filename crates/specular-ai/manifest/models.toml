@@ -1587,3 +1587,231 @@ name = "Depth Anything V2 Small"
 default = true
 data = "Synthetic scenes and 62 million photos (SA-1B, ImageNet-21K, Places365 and others)"
 data_terms = "research"
+
+# --- Upscale -----------------------------------------------------------------
+#
+# AI image upscaling and compression repair, run by specular-infer (specular_infer::upscale,
+# tiled by specular_infer::tiles) on demand in Convert / Export. Model selection, pinned
+# upstream checkpoints and clean-room architecture details follow Sebastian Solano's RePixel
+# (https://github.com/juansebsol/re-pixel, MIT OR Apache-2.0). Every download is converted to
+# f16 safetensors on this computer and the original deleted.
+#
+#   small     Real-ESRGAN General v3 (4×, + weak-denoise blend)   9.8 MB download (4.9 MB kept)
+#   standard  4× Nomos WebPhoto (RealPLKSR, CC-BY-4.0)           29.6 MB download (14.8 MB kept, default)
+#   large     4× BHI DAT-2 (transformer, CC-BY-4.0)             139.8 MB download (79.9 MB kept)
+#   add-ons   Real-ESRGAN x4plus (photo-fast, 67 MB), Real-ESRGAN Anime v3 (art, 2.5 MB),
+#             2× Text2HD RealPLKSR (text, 29.6 MB), 1× DeJPG RealPLKSR (repair, 29.5 MB)
+
+[[model]]
+feature = "upscale"
+tier = "small"
+id = "realesr-general-x4v3"
+version = "1"
+role = "upscaler"
+urls = ["https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth"]
+sha256 = "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292"
+size = 4885111
+licence = "BSD-3-Clause"
+licence_url = "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE"
+
+[model.runtime]
+format = "pt"
+arch = "upscale"
+min_memory_mb = 256
+gpu = "optional"
+input = 256
+convert = "f16"
+converted_sha256 = "a67beb8df6cfcb7152cf9fe2b7fdf27d2ca06cec54f3aaaf467867e999bb5aa3"
+
+[[model]]
+feature = "upscale"
+tier = "small"
+id = "realesr-general-wdn-x4v3"
+version = "1"
+role = "upscaler-weak-denoise"
+urls = ["https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth"]
+sha256 = "1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca"
+size = 4885111
+licence = "BSD-3-Clause"
+licence_url = "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE"
+
+[model.runtime]
+format = "pt"
+arch = "upscale"
+min_memory_mb = 256
+gpu = "optional"
+input = 256
+convert = "f16"
+converted_sha256 = "b9ffc8e6a8d0109722b9fbe64fba6b00caae581b3269ccfd2d95e4595d7bd0af"
+
+[[model]]
+feature = "upscale"
+tier = "standard"
+id = "4x-nomos-webphoto-realplksr"
+version = "1"
+role = "upscaler"
+urls = ["https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR/resolve/49d5da19489e645e870eb076ea84815471f27ef4/4xNomosWebPhoto_RealPLKSR.safetensors"]
+sha256 = "9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2"
+size = 29590440
+licence = "CC-BY-4.0"
+licence_url = "https://creativecommons.org/licenses/by/4.0/"
+
+[model.runtime]
+format = "safetensors"
+arch = "upscale"
+min_memory_mb = 512
+gpu = "optional"
+input = 256
+convert = "f16"
+converted_sha256 = "1058777137295373f374e55bd9e54145baf01112e6415b52589353bb30bb8715"
+
+[[model]]
+feature = "upscale"
+tier = "large"
+id = "4x-bhi-dat2-real"
+version = "1"
+role = "upscaler"
+urls = ["https://github.com/Phhofm/models/releases/download/4xBHI_dat2_real/4xBHI_dat2_real.safetensors"]
+sha256 = "1f651fe8e2b7ad978eee0db9c8de89b7bbfd9d2d671ffababb9baf6e2d5b38f6"
+size = 139792588
+licence = "CC-BY-4.0"
+licence_url = "https://github.com/Phhofm/models/releases/tag/4xBHI_dat2_real"
+
+[model.runtime]
+format = "safetensors"
+arch = "upscale"
+min_memory_mb = 1200
+gpu = "optional"
+input = 128
+convert = "f16"
+converted_sha256 = "146b1ebb5fde53e319d97ead44833c01583eb151a34e1b35be2fd1f71c6a3b86"
+
+[[model]]
+feature = "upscale"
+addon = "photo-fast"
+id = "realesrgan-x4plus"
+version = "1"
+role = "upscaler"
+urls = ["https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"]
+sha256 = "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1"
+size = 67040989
+licence = "BSD-3-Clause"
+licence_url = "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE"
+
+[model.runtime]
+format = "pt"
+arch = "upscale"
+min_memory_mb = 700
+gpu = "optional"
+input = 128
+convert = "f16"
+converted_sha256 = "d211219e951538435d0df14f4f94d9e8ad772aa79c532c06a30a9b6f3ee9b917"
+
+[[model]]
+feature = "upscale"
+addon = "art"
+id = "realesr-animevideov3"
+version = "1"
+role = "upscaler"
+urls = ["https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth"]
+sha256 = "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"
+size = 2504012
+licence = "BSD-3-Clause"
+licence_url = "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE"
+
+[model.runtime]
+format = "pt"
+arch = "upscale"
+min_memory_mb = 256
+gpu = "optional"
+input = 256
+convert = "f16"
+converted_sha256 = "c40c3d84bf6d039d648f80f688386b909ba7c57f32538f54a577963b0284b426"
+
+[[model]]
+feature = "upscale"
+addon = "text"
+id = "2x-text2hd-realplksr"
+version = "1"
+role = "upscaler"
+urls = ["https://github.com/starinspace/StarinspaceUpscale/releases/download/Models/2x_Text2HD_v.1-RealPLKSR.pth"]
+sha256 = "1aeb4f5816fa2fd302a2c8aef49c3252cc14a5e22c4d9359f5c266a823ceb269"
+size = 29580290
+licence = "CC-BY-SA-4.0"
+licence_url = "https://github.com/starinspace/StarinspaceUpscale#readme"
+
+[model.runtime]
+format = "pt"
+arch = "upscale"
+min_memory_mb = 512
+gpu = "optional"
+input = 256
+convert = "f16"
+converted_sha256 = "bdd87bab992eea90cce01d580a1c3d517b4306d1d5327991930c230c5e18dc60"
+
+[[model]]
+feature = "upscale"
+addon = "repair"
+id = "1x-dejpg-realplksr"
+version = "1"
+role = "upscaler"
+urls = ["https://github.com/Phhofm/models/releases/download/1xDeJPG_realplksr_otf/1xDeJPG_realplksr_otf.safetensors"]
+sha256 = "bfc0b9a1163bf20eb18479e1f4faa0ece1b4d5ce59759be8b843d6ef32d1890f"
+size = 29486580
+licence = "CC-BY-4.0"
+licence_url = "https://github.com/Phhofm/models/releases/tag/1xDeJPG_realplksr_otf"
+
+[model.runtime]
+format = "safetensors"
+arch = "upscale"
+min_memory_mb = 512
+gpu = "optional"
+input = 256
+convert = "f16"
+converted_sha256 = "466da3288d30e2da7bc73f65e8b758bab300e05e9b372bb21d0d1b7762229c73"
+
+[[choice]]
+feature = "upscale"
+tier = "small"
+name = "Real-ESRGAN General v3"
+hint = "faster"
+data = "DF2K and OST"
+data_terms = "research"
+
+[[choice]]
+feature = "upscale"
+tier = "standard"
+name = "4× Nomos WebPhoto (RealPLKSR)"
+default = true
+data = "Nomos2k and web photos (Philip Hofmann)"
+
+[[choice]]
+feature = "upscale"
+tier = "large"
+name = "4× BHI DAT-2"
+data = "BHI natural photo dataset (Philip Hofmann)"
+
+[[choice]]
+feature = "upscale"
+addon = "photo-fast"
+name = "Real-ESRGAN x4plus"
+data = "DF2K and OST"
+data_terms = "research"
+
+[[choice]]
+feature = "upscale"
+addon = "art"
+name = "Real-ESRGAN Anime v3"
+data = ""
+
+[[choice]]
+feature = "upscale"
+addon = "text"
+name = "2× Text2HD (RealPLKSR)"
+data = ""
+
+[[choice]]
+feature = "upscale"
+addon = "repair"
+name = "1× DeJPG (RealPLKSR)"
+data = "Philip Hofmann"

@@ -1470,3 +1470,115 @@ fn large_tiff_and_png_files_are_unchanged() {
         }
     }
 }
+
+#[test]
+fn pixel_upscaler_enlarges_resamples_and_carries_alpha() {
+    struct MockUpscaler {
+        calls: AtomicUsize,
+        scale: u32,
+    }
+
+    impl PixelUpscaler for MockUpscaler {
+        fn applies(&self, w: u32, h: u32, target_w: u32, target_h: u32) -> bool {
+            self.scale == 1 || target_w > w || target_h > h
+        }
+
+        fn upscale_rgba8(
+            &self,
+            rgba: &[u8],
+            w: u32,
+            h: u32,
+            _tw: u32,
+            _th: u32,
+            cancel: &CancelToken,
+        ) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let s = self.scale;
+            let (ow, oh) = (w * s, h * s);
+            let mut out = vec![0u8; (ow * oh * 4) as usize];
+            for y in 0..oh {
+                let sy = y / s;
+                for x in 0..ow {
+                    let sx = x / s;
+                    let si = ((sy * w + sx) * 4) as usize;
+                    let di = ((y * ow + x) * 4) as usize;
+                    // Distinct tint (+40 green) so we can assert the AI path actually ran.
+                    out[di] = rgba[si];
+                    out[di + 1] = rgba[si + 1].saturating_add(40);
+                    out[di + 2] = rgba[si + 2];
+                    out[di + 3] = rgba[si + 3];
+                }
+            }
+            Ok(Some((out, ow, oh)))
+        }
+    }
+
+    let d = tmpdir("ai-upscale");
+    let src = d.join("small.png");
+    let px = rgba_png(&src, 16, 12, false);
+    let up = Arc::new(MockUpscaler {
+        calls: AtomicUsize::new(0),
+        scale: 4,
+    });
+
+    // Enlarge 16×12 to long edge 40 (2.5×): 4× upscaler runs, then Lanczos downscales to 40×30.
+    let (reg, pool) = rt();
+    let opts = Options {
+        format: Format::Png,
+        resize: Resize::LongEdge(40),
+        upscale: true,
+        output: OutputDir::Subfolder("up".into()),
+        ..Options::default()
+    };
+    let batch = Arc::new(Batch::new(vec![src.clone()], opts).unwrap());
+    let report = run_with(
+        batch,
+        reg.clone(),
+        &pool,
+        1,
+        &CancelToken::new(),
+        Arc::new(|_| {}),
+        Some(up.clone()),
+    );
+    assert_eq!(up.calls.load(Ordering::Relaxed), 1);
+    let out = outputs(&report).remove(0);
+    let (ow, oh, got, _) = decode_rgba(&out);
+    assert_eq!((ow, oh), (40, 30));
+    // Green channel received the +40 mock AI boost, and alpha survived.
+    assert!(
+        got[1] >= 35,
+        "expected AI upscaler output, got {:?}",
+        &got[..4]
+    );
+    assert!(got.chunks_exact(4).any(|p| p[3] < 200), "alpha preserved");
+    let _ = px;
+
+    // Shrinking with a 4× upscaler skips AI completely.
+    let opts_shrink = Options {
+        format: Format::Png,
+        resize: Resize::LongEdge(8),
+        upscale: true,
+        output: OutputDir::Subfolder("shrink".into()),
+        ..Options::default()
+    };
+    let batch = Arc::new(Batch::new(vec![src.clone()], opts_shrink).unwrap());
+    let report = run_with(
+        batch,
+        reg,
+        &pool,
+        1,
+        &CancelToken::new(),
+        Arc::new(|_| {}),
+        Some(up.clone()),
+    );
+    assert_eq!(report.converted(), 1);
+    assert_eq!(
+        up.calls.load(Ordering::Relaxed),
+        1,
+        "skipped when shrinking"
+    );
+    let _ = fs::remove_dir_all(&d);
+}

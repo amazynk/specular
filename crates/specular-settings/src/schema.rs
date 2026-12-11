@@ -842,6 +842,11 @@ crate::settings! {
         long_edge: i64 = 2048, kind = int(16, 65535, 16, Unit::None);
         percent: i64 = 50, kind = int(1, 400, 5, Unit::Percent);
         upscale: bool = false;
+        // Use an installed Local AI upscale model instead of classic Lanczos resampling
+        // when enlarging images in Convert….
+        ai_upscale: bool = false;
+        // Installed Local AI upscale model id (empty: use the primary installed model).
+        ai_upscale_model: String = String::new();
         colour: ConvertColour = ConvertColour::Keep;
         hdr: ConvertHdr = ConvertHdr::Keep;
         metadata: ConvertMetadata = ConvertMetadata::All;
@@ -964,6 +969,10 @@ crate::settings! {
         remove_size: ModelSize = ModelSize::Recommended;
         depth: bool = false;
         depth_size: ModelSize = ModelSize::Recommended;
+        // AI upscaling and compression repair (Convert / Export): nothing runs until an
+        // image is enlarged with AI.
+        upscale: bool = false;
+        upscale_size: ModelSize = ModelSize::Recommended;
         // Sideloading (offline and air-gapped machines): pick model files or a folder; each
         // file is checked against the SHA-256 in the shipped manifest, then copied in.
         install_from_file: Action = Action;

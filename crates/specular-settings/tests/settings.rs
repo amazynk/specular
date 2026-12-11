@@ -1335,6 +1335,7 @@ fn model_sizes_round_trip_and_old_values_still_load() {
         "ai.denoise_size",
         "ai.remove_size",
         "ai.depth_size",
+        "ai.upscale_size",
     ];
     for key in keys {
         let m = find(key).unwrap();

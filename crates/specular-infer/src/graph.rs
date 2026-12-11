@@ -50,6 +50,8 @@ pub enum Act {
     Sqrt,
     /// 1/√x.
     Rsqrt,
+    /// x·tanh(ln(1 + e^x)) (Mish, Misra 2019).
+    Mish,
 }
 
 impl Act {
@@ -76,6 +78,10 @@ impl Act {
             Act::HardSwish => x * (x / 6.0 + 0.5).clamp(0.0, 1.0),
             Act::Sqrt => x.sqrt(),
             Act::Rsqrt => 1.0 / x.sqrt(),
+            Act::Mish => {
+                let sp = if x > 20.0 { x } else { x.exp().ln_1p() };
+                x * sp.tanh()
+            }
         }
     }
 }

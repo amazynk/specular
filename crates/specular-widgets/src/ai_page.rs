@@ -45,12 +45,13 @@ pub const PEOPLE: &str = "ai.people";
 /// Install from file… and from folder… (sideloading model files).
 pub const SIDELOAD: [&str; 2] = ["ai.install_from_file", "ai.install_from_folder"];
 /// The features, in page order, by key (`ai.<key>`, `settings-ai-<key>`).
-pub const FEATURES: [&str; 9] = [
+pub const FEATURES: [&str; 10] = [
     "search", "text", "culling", "people", "speech", "masks", "denoise", "remove", "depth",
+    "upscale",
 ];
 /// The model size settings, one per feature in [`FEATURES`] order (shown only for a feature
 /// that comes in more than one size).
-pub const SIZES: [&str; 9] = [
+pub const SIZES: [&str; 10] = [
     "ai.search_size",
     "ai.text_size",
     "ai.culling_size",
@@ -60,6 +61,7 @@ pub const SIZES: [&str; 9] = [
     "ai.denoise_size",
     "ai.remove_size",
     "ai.depth_size",
+    "ai.upscale_size",
 ];
 
 /// The model size setting of `feature` (one of [`FEATURES`]), if it has one.
@@ -415,6 +417,7 @@ fn setting_key(feature: &str) -> &'static str {
         "denoise" => "ai.denoise",
         "remove" => "ai.remove",
         "depth" => "ai.depth",
+        "upscale" => "ai.upscale",
         _ => PEOPLE,
     }
 }

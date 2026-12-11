@@ -569,16 +569,25 @@ fn unpickle(p: &[u8]) -> Result<Val, Error> {
 }
 
 /// The tensors of a state dict, in pickle order: names as saved, less a `module.` prefix.
-/// A dict under `state_dict`, `weights`, `model` or `params` (BasicSR) is the state dict (as PyTorch's loaders take it);
+/// A dict under `params_ema` (BasicSR/Real-ESRGAN EMA weights, preferred over `params`),
+/// `state_dict`, `weights`, `model` or `params` is the state dict (as PyTorch's loaders take it);
 /// values that are not tensors are skipped.
 fn state_dict(v: Val) -> Result<Vec<(String, TensorRef)>, Error> {
     let Val::Dict(mut items) = v else {
         return bad("the checkpoint is not a dict");
     };
-    if let Some(i) = items.iter().position(|(k, v)| {
-        matches!(k, Val::Str(s) if s == "state_dict" || s == "weights" || s == "model" || s == "params")
-            && matches!(v, Val::Dict(_))
-    }) {
+    let pick = items
+        .iter()
+        .position(|(k, v)| matches!(k, Val::Str(s) if s == "params_ema") && matches!(v, Val::Dict(_)))
+        .or_else(|| {
+            items.iter().position(|(k, v)| {
+                matches!(
+                    k,
+                    Val::Str(s) if s == "state_dict" || s == "weights" || s == "model" || s == "params"
+                ) && matches!(v, Val::Dict(_))
+            })
+        });
+    if let Some(i) = pick {
         let Val::Dict(inner) = items.swap_remove(i).1 else {
             unreachable!("checked above")
         };

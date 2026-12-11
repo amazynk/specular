@@ -20,7 +20,7 @@ tr Atom Datum Dental Drone Film Histogram Model Normal
 uk Hex
 # Develop: model, colour-space and tone-mapper names, frame text field tokens,
 # and the photo-editing terms each language uses as in English.
-* ColorChecker SpyderCHECKR ProPhoto FFDNet EfficientSAM Big-LaMa Depth Anything Small OpenEXR AgX ACEScg ACEScct Rec Display Filmic Sigmoid Raw Luma Adobe title date filename exif camera Log log Lensfun Dozed Pagebara Zynk
+* ColorChecker SpyderCHECKR ProPhoto FFDNet EfficientSAM Big-LaMa Depth Anything Small OpenEXR AgX ACEScg ACEScct Rec Display Filmic Sigmoid Raw Luma Adobe title date filename exif camera Log log Lensfun Dozed Pagebara Zynk Real-ESRGAN General Nomos WebPhoto RealPLKSR
 cs Web Export Detail Chroma Instance
 da Parade Radius Web Flow Zone Original Interpolation Input Test Tone Global Neutral
 de Parade Radius Vignette linear Web Export Detail Zone Dual Original Interpolation Trilinear Look Global Neutral

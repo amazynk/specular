@@ -123,9 +123,9 @@ stays simple if photos are all you open.
 | **Maps** | GeoTIFF, shapefiles, GeoPackage, KML, GPX, elevation models and nautical charts, placed on the Earth, with coordinates in many systems. |
 
 **Local AI** is optional and runs on your computer: search by description ("dog on a beach"),
-text in images, culling assistance, people, and subject, sky and object masks, denoise, object
-removal and depth effects in Develop. Models download only when you ask, and no photo, face or
-text they find leaves the computer.
+text in images, culling assistance, people, AI upscaling and compression repair in Convert and
+Export, and subject, sky and object masks, denoise, object removal and depth effects in Develop.
+Models download only when you ask, and no photo, face or text they find leaves the computer.
 
 ## Formats
 
@@ -310,8 +310,11 @@ any contribution you submit for inclusion in Specular is licensed the same way, 
 additional terms or conditions.
 
 The third-party software, fonts and data Specular includes keep their own licences, listed in
-[packaging/THIRD-PARTY.md](packaging/THIRD-PARTY.md). The photos in the screenshots and the files
-in the format wall are credited in [.github/assets/CREDITS.md](.github/assets/CREDITS.md).
+[packaging/THIRD-PARTY.md](packaging/THIRD-PARTY.md). AI upscaling model curation and
+super-resolution architecture specifications are adapted with permission from
+[RePixel](https://github.com/juansebsol/re-pixel) by Sebastian Solano (MIT OR Apache-2.0). The
+photos in the screenshots and the files in the format wall are credited in
+[.github/assets/CREDITS.md](.github/assets/CREDITS.md).
 
 <br>
 

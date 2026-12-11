@@ -37,6 +37,7 @@ pub(crate) mod semantic;
 pub(crate) mod sideload;
 pub(crate) mod text_index;
 pub(crate) mod text_search;
+pub(crate) mod upscale;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -104,6 +105,7 @@ impl Ctx {
                 s.ai.denoise,
                 s.ai.remove,
                 s.ai.depth,
+                s.ai.upscale,
             ],
             sizes: Feature::ALL.map(|f| size_setting(s, f)),
             ..Ctx::default()
@@ -123,6 +125,7 @@ fn size_setting(s: &Settings, f: Feature) -> ModelSize {
         Feature::Denoise => s.ai.denoise_size,
         Feature::Remove => s.ai.remove_size,
         Feature::Depth => s.ai.depth_size,
+        Feature::Upscale => s.ai.upscale_size,
     }
 }
 
@@ -137,6 +140,7 @@ fn set_size(s: &mut Settings, f: Feature, m: ModelSize) {
         Feature::Denoise => s.ai.denoise_size = m,
         Feature::Remove => s.ai.remove_size = m,
         Feature::Depth => s.ai.depth_size = m,
+        Feature::Upscale => s.ai.upscale_size = m,
     }
 }
 
@@ -1090,6 +1094,7 @@ impl App {
             (Feature::Denoise, a.denoise, b.denoise),
             (Feature::Remove, a.remove, b.remove),
             (Feature::Depth, a.depth, b.depth),
+            (Feature::Upscale, a.upscale, b.upscale),
         ] {
             if is && !was {
                 push(&mut st, Work::Look(f, Why::On));
@@ -1192,6 +1197,7 @@ fn set_on(s: &mut Settings, f: Feature) {
         Feature::Denoise => s.ai.denoise = true,
         Feature::Remove => s.ai.remove = true,
         Feature::Depth => s.ai.depth = true,
+        Feature::Upscale => s.ai.upscale = true,
     }
 }
 
@@ -1259,6 +1265,7 @@ mod tests {
             ModelSize::Standard,
             ModelSize::Small,
             ModelSize::Small,
+            ModelSize::Large,
         ];
         store.update(Origin::SettingsWindow, |s| {
             s.ai.search = true;

@@ -351,6 +351,29 @@ impl<'a> SafeTensors<'a> {
         let b = self.bytes(name)?;
         decode(self.header.get(name).expect("found above"), b)
     }
+
+    /// Reads an `I64` tensor's values and shape (for integer index tables like DAT's
+    /// `relative_position_index`).
+    pub fn i64(&self, name: &str) -> Result<(Vec<i64>, Vec<usize>), Error> {
+        let b = self.bytes(name)?;
+        let info = self.header.get(name).expect("found above");
+        decode_i64(info, b)
+    }
+}
+
+fn decode_i64(info: &TensorInfo, bytes: &[u8]) -> Result<(Vec<i64>, Vec<usize>), Error> {
+    if info.dtype != StDType::I64 {
+        return bad(format!(
+            "{:?}: expected I64, got {}",
+            info.name,
+            info.dtype.name()
+        ));
+    }
+    let vals = bytes
+        .chunks_exact(8)
+        .map(|c| i64::from_le_bytes(c.try_into().expect("8 bytes")))
+        .collect();
+    Ok((vals, info.shape.clone()))
 }
 
 /// A file read on demand: the header at open, each tensor when asked for.
@@ -393,6 +416,23 @@ impl SafeTensorsFile {
             .map_err(io)?;
         self.file.read_exact(&mut buf).map_err(io)?;
         decode(t, &buf)
+    }
+
+    /// Reads an `I64` tensor's values and shape.
+    pub fn i64(&mut self, name: &str) -> Result<(Vec<i64>, Vec<usize>), Error> {
+        let Some(t) = self.header.get(name) else {
+            return bad(format!("no tensor {name:?}"));
+        };
+        let info = t.clone();
+        let io = |e: std::io::Error| Error::Weights(format!("reading {name:?}: {e}"));
+        let len = usize::try_from(info.end - info.begin)
+            .map_err(|_| Error::Weights("too large".into()))?;
+        let mut buf = vec![0u8; len];
+        self.file
+            .seek(SeekFrom::Start(self.header.data_start + info.begin))
+            .map_err(io)?;
+        self.file.read_exact(&mut buf).map_err(io)?;
+        decode_i64(&info, &buf)
     }
 }
 

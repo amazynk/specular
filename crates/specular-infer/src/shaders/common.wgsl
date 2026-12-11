@@ -46,6 +46,10 @@ fn act(x: f32, c: u32) -> f32 {
         case 9u: { return x * clamp(x / 6.0 + 0.5, 0.0, 1.0); }
         case 10u: { return sqrt(x); }
         case 11u: { return 1.0 / sqrt(x); }
+        case 12u: {
+            let sp = select(log(1.0 + exp(x)), x, x > 20.0);
+            return x * tanh_(sp);
+        }
         default: { return x; }
     }
 }

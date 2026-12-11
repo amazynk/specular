@@ -150,6 +150,10 @@ pub struct Preset {
     pub size: Resize,
     /// Allow making images larger.
     pub upscale: bool,
+    /// Use an installed Local AI upscaler when enlarging integer SDR exports.
+    pub ai_upscale: bool,
+    /// Installed Local AI upscale model id (empty: primary installed model).
+    pub ai_upscale_model: String,
     pub metadata: MetaMode,
     /// File name pattern (`specular_convert::Pattern`).
     pub pattern: String,
@@ -170,6 +174,8 @@ impl Default for Preset {
             hdr: HdrOutput::Off,
             size: Resize::None,
             upscale: false,
+            ai_upscale: false,
+            ai_upscale_model: String::new(),
             metadata: MetaMode::All,
             pattern: "{name}".into(),
             folder: OutputDir::Subfolder("export".into()),
@@ -244,6 +250,12 @@ impl Preset {
                 self.lossless = false;
             }
             HdrOutput::Off => {}
+        }
+        if self.hdr != HdrOutput::Off || self.depth.float() {
+            self.ai_upscale = false;
+        }
+        if !self.ai_upscale {
+            self.ai_upscale_model.clear();
         }
         if self.pattern.trim().is_empty() {
             self.pattern = "{name}".into();
@@ -322,6 +334,15 @@ impl Preset {
         ] {
             s.push_str(&format!("{k} = {v}\n"));
         }
+        if self.ai_upscale {
+            s.push_str("ai_upscale = true\n");
+            if !self.ai_upscale_model.trim().is_empty() {
+                s.push_str(&format!(
+                    "ai_upscale_model = {}\n",
+                    self.ai_upscale_model.replace('\n', " ")
+                ));
+            }
+        }
         s
     }
 
@@ -351,6 +372,11 @@ impl Preset {
                 Ok(b) => self.upscale = b,
                 Err(_) => return false,
             },
+            "ai_upscale" => match v.parse() {
+                Ok(b) => self.ai_upscale = b,
+                Err(_) => return false,
+            },
+            "ai_upscale_model" => self.ai_upscale_model = v.to_owned(),
             "space" => match Space::from_id(v) {
                 Some(s) => self.space = s,
                 None => return false,

@@ -126,6 +126,8 @@ fn presets_round_trip_as_text() {
     mine.format = FileFormat::Jxl;
     mine.depth = Depth::Sixteen;
     mine.lossless = true;
+    mine.ai_upscale = true;
+    mine.ai_upscale_model = "4x-nomos-webphoto-realplksr".into();
     all.push(mine);
     let text = Preset::write_all(&all);
     let back = Preset::parse_all(&text);

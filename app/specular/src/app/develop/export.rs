@@ -67,6 +67,8 @@ pub(in crate::app) struct Export {
     pub current: Option<(PathBuf, Edit, Orient)>,
     /// The user's preset Delete preset asked about (by name): the next press deletes it.
     armed: Option<String>,
+    /// Installed Local AI upscale models: `(manifest id, display name)`.
+    pub ai_models: Vec<(String, String)>,
 }
 
 /// What a press of Delete preset did.
@@ -120,7 +122,13 @@ impl Export {
             sizes,
             current: None,
             armed: None,
+            ai_models: Vec::new(),
         }
+    }
+
+    pub fn with_ai_models(mut self, models: Vec<(String, String)>) -> Export {
+        self.ai_models = models;
+        self
     }
 
     /// The user's preset these choices are (with `pattern` as the name): its index.
@@ -201,6 +209,9 @@ impl Export {
         }
         if p.size != Resize::None {
             v.push(Row::Upscale);
+            if p.upscale && p.hdr == HdrOutput::Off && !p.depth.float() {
+                v.push(Row::AiUpscale);
+            }
         }
         v
     }
@@ -312,6 +323,9 @@ impl Export {
             Row::LongEdge => px(self.sizes.long),
             Row::Percent => t!("unit-percent", value = i64::from(self.sizes.percent)),
             Row::Upscale => onoff(p.upscale),
+            Row::AiUpscale => {
+                convert::ai_upscale_value(p.ai_upscale, &p.ai_upscale_model, &self.ai_models)
+            }
             Row::Space => Self::space_label(p.space),
             Row::Hdr => Self::hdr_label(p.hdr),
             Row::Metadata => option_label(
@@ -380,6 +394,7 @@ impl Export {
             *self = Export {
                 user: std::mem::take(&mut self.user),
                 current: self.current.take(),
+                ai_models: std::mem::take(&mut self.ai_models),
                 ..Export::new(Vec::new(), Some(picked))
             };
             self.chosen = self.chosen.take().or(chosen);
@@ -450,6 +465,12 @@ impl Export {
                 self.sizes.percent = step5(i64::from(self.sizes.percent), d, 5, 400) as u32
             }
             Row::Upscale => p.upscale = !p.upscale,
+            Row::AiUpscale => convert::step_ai_upscale(
+                &mut p.ai_upscale,
+                &mut p.ai_upscale_model,
+                &self.ai_models,
+                d,
+            ),
             Row::Metadata => {
                 let all = [MetaMode::All, MetaMode::NoLocation, MetaMode::Strip];
                 let i = all.iter().position(|x| *x == p.metadata).unwrap_or(0);
@@ -604,7 +625,8 @@ impl App {
             sources.push((Source::Picks, picks));
         }
         let (user, last) = load_presets();
-        let mut e = Export::new(user, last);
+        let mut e =
+            Export::new(user, last).with_ai_models(super::super::ai::upscale::model_options());
         e.current = Some((path, edit, super::orient_of(&self.view)));
         let pattern = e.preset.pattern.clone();
         self.convert.dialog = Some(Dialog {
@@ -763,21 +785,61 @@ impl App {
             };
             let report = match opened {
                 Ok((device, queue, integrated)) => {
-                    let w = wake.clone();
-                    let send = move |p: &batch::Progress| {
-                        let _ = ptx.send((progress_of(p), Some(p.fraction)));
-                        w();
+                    let wants_ai = preset.ai_upscale
+                        && preset.hdr == HdrOutput::Off
+                        && !preset.depth.float()
+                        && preset.size != Resize::None
+                        && preset.upscale;
+                    let upscaler = if wants_ai {
+                        let threads =
+                            std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+                        super::super::ai::upscale::make_upscaler(
+                            Some(&preset.ai_upscale_model),
+                            Some((device.clone(), queue.clone())),
+                            threads,
+                        )
+                        .map(Some)
+                    } else {
+                        Ok(None)
                     };
-                    report_of(batch::run(
-                        &device,
-                        &queue,
-                        Budget::for_device(integrated, None, None),
-                        jobs,
-                        &preset,
-                        &registry,
-                        &c,
-                        &send,
-                    ))
+                    match upscaler {
+                        Ok(upscaler) => {
+                            let w = wake.clone();
+                            let send = move |p: &batch::Progress| {
+                                let _ = ptx.send((progress_of(p), Some(p.fraction)));
+                                w();
+                            };
+                            report_of(batch::run_with(
+                                &device,
+                                &queue,
+                                Budget::for_device(integrated, None, None),
+                                jobs,
+                                &preset,
+                                &registry,
+                                &c,
+                                &send,
+                                upscaler,
+                            ))
+                        }
+                        Err(err) => {
+                            specular_log::warn!("develop export: AI upscale: {err}");
+                            Report {
+                                results: paths
+                                    .into_iter()
+                                    .map(|p| {
+                                        (
+                                            p,
+                                            COutcome::Failed(specular_convert::Failure::Decode(
+                                                err.clone(),
+                                            )),
+                                        )
+                                    })
+                                    .collect(),
+                                cancelled: false,
+                                elapsed: std::time::Duration::ZERO,
+                            }
+                        }
+                    }
                 }
                 Err(err) => {
                     specular_log::warn!("develop export: {err}");
@@ -981,5 +1043,41 @@ mod tests {
         assert!(s.contains("IMG_0042-6000.jpg"), "{s}");
         assert!(s.contains("export"), "{s}");
         assert!(e.preview("{nope}", Some(src), None).is_err());
+    }
+
+    #[test]
+    fn ai_upscale_row_follows_sdr_integer_and_round_trips_in_presets() {
+        let mut e = Export::new(Vec::new(), Preset::find("web", &[])).with_ai_models(vec![(
+            "4x-nomos-webphoto-realplksr".into(),
+            "4× Nomos WebPhoto (RealPLKSR)".into(),
+        )]);
+        let mut name = LineEdit::new("{name}");
+        // Hidden while Upscale is off.
+        assert!(!e.start_rows().contains(&Row::AiUpscale));
+        // Appears when Upscale is enabled on SDR JPEG.
+        assert!(e.step(Row::Upscale, 1, &mut name));
+        assert!(e.start_rows().contains(&Row::AiUpscale));
+        assert_eq!(
+            e.value(Row::AiUpscale, ""),
+            t!("convert-ai-upscale-classic")
+        );
+        // Single installed model cycles Classic ↔ model display name.
+        assert!(e.step(Row::AiUpscale, 1, &mut name));
+        assert!(e.preset.ai_upscale);
+        assert_eq!(e.value(Row::AiUpscale, ""), "4× Nomos WebPhoto (RealPLKSR)");
+        // Saved preset round-trips ai_upscale through text form.
+        let p = e.as_preset("{name}-2x");
+        assert!(p.ai_upscale);
+        let back = Preset::parse_all(&Preset::write_all(std::slice::from_ref(&p)));
+        assert_eq!(back[0], p);
+        // Switching to EXR (float) clears ai_upscale and hides the row.
+        while e.preset.format != FileFormat::Exr {
+            e.step(Row::Format, 1, &mut name);
+        }
+        assert!(!e.preset.ai_upscale);
+        assert!(!e.start_rows().contains(&Row::AiUpscale));
+        // Cycling presets preserves installed ai_models.
+        e.step(Row::Preset, 1, &mut name);
+        assert_eq!(e.ai_models.len(), 1);
     }
 }

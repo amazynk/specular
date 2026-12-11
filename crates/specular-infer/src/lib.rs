@@ -29,6 +29,9 @@
 //! - [`nafnet`]: NAFNet, the SIDD denoisers (Develop's AI denoise).
 //! - [`pecore`]: Meta's Perception Encoder (PE Core), read from its PyTorch checkpoint by
 //!   [`pt`], a pickle reader that never runs code.
+//! - [`upernet`]: UperNet + ConvNeXt semantic segmenter (Develop's AI sky mask).
+//! - [`upscale`]: super-resolution and compression-repair networks (SRVGGNetCompact,
+//!   RealPLKSR, RRDBNet, DAT-2), adapted from Sebastian Solano's RePixel clean-room specs.
 //! - [`whisper`]: OpenAI's Whisper speech recogniser (generated subtitles): the encoder as a
 //!   graph, the decoder token by token on the CPU with a key/value cache.
 //!
@@ -63,6 +66,7 @@ pub mod tflite;
 pub mod tflite_graph;
 pub mod tiles;
 pub mod upernet;
+pub mod upscale;
 pub mod whisper;
 
 mod json;

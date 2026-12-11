@@ -415,7 +415,8 @@ impl Runtime for StubRuntime {
             | Feature::Masks
             | Feature::Denoise
             | Feature::Remove
-            | Feature::Depth => Outputs::Text {
+            | Feature::Depth
+            | Feature::Upscale => Outputs::Text {
                 text: String::new(),
                 boxes: "[]".into(),
             },

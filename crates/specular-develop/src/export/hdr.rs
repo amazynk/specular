@@ -17,15 +17,17 @@
 //!   (`specular_core::GainMapParams::apply`).
 
 use super::preset::{Depth, FileFormat, Preset};
-use super::render::{Exported, Exporter, Rendition, Samples};
+use super::render::{Curve, Exported, Exporter, Rendition, Samples};
+use super::resample::Resampler;
 use super::{Space, Transfer};
 use crate::gpu::Error;
 use crate::model::Edit;
 use crate::ops::effects::frame::{Vars, add_alpha, add_to};
 use crate::ops::view;
 use crate::preview::{Input, Orient};
+use specular_convert::PixelUpscaler;
 use specular_convert::gain_map::GainMapImage;
-use specular_core::GainMapParams;
+use specular_core::{CancelToken, GainMapParams};
 
 /// SDR reference white in cd/m² (BT.2408).
 pub const REFERENCE_WHITE_NITS: f64 = 203.0;
@@ -277,6 +279,26 @@ pub fn render_framed(
     vars: Option<&Vars>,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<Exported, Error> {
+    let cancel = CancelToken::new();
+    render_framed_with(
+        ex, input, edit, orient, preset, vars, None, &cancel, progress,
+    )
+}
+
+/// [`render_framed`], with an optional Local AI [`PixelUpscaler`] applied to integer SDR
+/// exports before final downscaling and before borders/watermarks are drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn render_framed_with(
+    ex: &mut Exporter,
+    input: Input,
+    edit: &Edit,
+    orient: Orient,
+    preset: &Preset,
+    vars: Option<&Vars>,
+    upscaler: Option<&dyn PixelUpscaler>,
+    cancel: &CancelToken,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<Exported, Error> {
     let preset = preset.clone().normalised();
     let alpha_src = alpha_of(&input);
     let frame = |img: &mut Exported, float: bool| {
@@ -284,6 +306,17 @@ pub fn render_framed(
             let _ = add_to(img, edit, v, preset.space, float);
         }
     };
+    if let Some(up) = upscaler
+        && preset.ai_upscale
+        && preset.hdr == HdrOutput::Off
+        && !preset.depth.float()
+        && preset.size != specular_convert::Resize::None
+        && preset.upscale
+    {
+        return render_framed_ai(
+            ex, input, alpha_src, edit, orient, &preset, vars, up, cancel, progress,
+        );
+    }
     // The alpha pass runs after the main one: a share of the progress.
     let main = if alpha_src.is_some() { 0.8 } else { 1.0 };
     let mut part = |f: f32| progress(f * main);
@@ -362,6 +395,328 @@ pub fn render_framed(
         }
     }
     Ok(img)
+}
+
+/// Renders an integer SDR export with an optional Local AI upscaler, then resamples to the
+/// requested target size and applies borders and watermarks at the final resolution.
+#[allow(clippy::too_many_arguments)]
+fn render_framed_ai(
+    ex: &mut Exporter,
+    input: Input,
+    alpha_src: Option<(u32, u32, Vec<f32>)>,
+    edit: &Edit,
+    orient: Orient,
+    preset: &Preset,
+    vars: Option<&Vars>,
+    upscaler: &dyn PixelUpscaler,
+    cancel: &CancelToken,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<Exported, Error> {
+    let full_preset = Preset {
+        size: specular_convert::Resize::None,
+        ..preset.clone()
+    };
+    let mut img = ex.render(input, edit, orient, &full_preset, &mut |f| {
+        progress(f * 0.45)
+    })?;
+    let mut plane = if let Some((w, h, a)) = alpha_src {
+        let alpha = render_alpha(ex, w, h, a, edit, orient, &full_preset, &mut |f| {
+            progress(0.45 + f * 0.1)
+        })?;
+        let Samples::Float(v) = alpha.samples else {
+            return Err(Error::BadRequest("the alpha render is not float"));
+        };
+        let p: Vec<f32> = v.chunks_exact(3).map(|p| p[1].clamp(0.0, 1.0)).collect();
+        ((alpha.width, alpha.height) == (img.width, img.height)).then_some(p)
+    } else {
+        None
+    };
+
+    let (ow, oh) =
+        specular_convert::output_size(img.width, img.height, preset.size, preset.upscale);
+    let transfer = preset.space.transfer();
+    let mut ran_ai = false;
+    if upscaler.applies(img.width, img.height, ow, oh) {
+        let rgba8 = pack_rgba8(&img.samples, plane.as_deref())?;
+        let ai_res = match upscaler.upscale_rgba8(&rgba8, img.width, img.height, ow, oh, cancel) {
+            Ok(v) => v,
+            Err(_) if cancel.is_cancelled() => return Err(Error::BadRequest("cancelled")),
+            Err(e) => return Err(Error::Gpu(e)),
+        };
+        if cancel.is_cancelled() {
+            return Err(Error::BadRequest("cancelled"));
+        }
+        if let Some((up_rgba, uw, uh)) = ai_res {
+            let expected = (uw as usize)
+                .checked_mul(uh as usize)
+                .and_then(|n| n.checked_mul(4));
+            if uw == 0 || uh == 0 || expected != Some(up_rgba.len()) {
+                return Err(Error::Gpu(format!(
+                    "AI upscale produced invalid image {uw}×{uh} ({} bytes)",
+                    up_rgba.len()
+                )));
+            }
+            let (samples, up_alpha) = resample_rgba8(
+                &up_rgba,
+                uw,
+                uh,
+                ow,
+                oh,
+                transfer,
+                preset.depth,
+                plane.is_some(),
+            );
+            img.width = ow;
+            img.height = oh;
+            img.samples = samples;
+            plane = up_alpha;
+            ran_ai = true;
+        }
+    }
+    if !ran_ai && (img.width, img.height) != (ow, oh) {
+        img.samples = resample_samples(
+            &img.samples,
+            img.width,
+            img.height,
+            ow,
+            oh,
+            transfer,
+            preset.depth,
+        )?;
+        if let Some(p) = plane.take() {
+            plane = Some(resample_plane(&p, img.width, img.height, ow, oh));
+        }
+        img.width = ow;
+        img.height = oh;
+    }
+
+    let (unframed_w, unframed_h) = (img.width, img.height);
+    if let Some(v) = vars {
+        let _ = add_to(&mut img, edit, v, preset.space, false);
+    }
+    if let Some(plane) = plane {
+        let (aw, ah, plane) =
+            match vars.and_then(|v| add_alpha(&plane, unframed_w, unframed_h, edit, v)) {
+                Some(framed) => framed,
+                None => (unframed_w, unframed_h, plane),
+            };
+        if (aw, ah) == (img.width, img.height) {
+            img.alpha = Some(plane);
+        }
+    }
+    if !progress(1.0) {
+        return Err(Error::BadRequest("cancelled"));
+    }
+    Ok(img)
+}
+
+fn pack_rgba8(samples: &Samples, alpha: Option<&[f32]>) -> Result<Vec<u8>, Error> {
+    let n = match samples {
+        Samples::Eight(v) => v.len() / 3,
+        Samples::Sixteen(v) => v.len() / 3,
+        Samples::Float(_) => return Err(Error::BadRequest("AI upscale expects integer samples")),
+    };
+    let mut out = Vec::with_capacity(n * 4);
+    match samples {
+        Samples::Eight(v) => {
+            for (i, px) in v.chunks_exact(3).enumerate() {
+                let a = alpha.map_or(255, |p| (p[i].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                out.extend_from_slice(&[px[0], px[1], px[2], a]);
+            }
+        }
+        Samples::Sixteen(v) => {
+            for (i, px) in v.chunks_exact(3).enumerate() {
+                let c = |x: u16| ((u32::from(x) * 255 + 32767) / 65535) as u8;
+                let a = alpha.map_or(255, |p| (p[i].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                out.extend_from_slice(&[c(px[0]), c(px[1]), c(px[2]), a]);
+            }
+        }
+        Samples::Float(_) => unreachable!(),
+    }
+    Ok(out)
+}
+
+/// Resamples straight 8-bit `rgba` (`iw × ih`) to `ow × oh` in the linear light of `transfer`,
+/// returning RGB samples at `depth` plus an optional resampled `0..=1` alpha plane.
+#[allow(clippy::too_many_arguments)]
+fn resample_rgba8(
+    rgba: &[u8],
+    iw: u32,
+    ih: u32,
+    ow: u32,
+    oh: u32,
+    transfer: Transfer,
+    depth: Depth,
+    keep_alpha: bool,
+) -> (Samples, Option<Vec<f32>>) {
+    if (iw, ih) == (ow, oh) {
+        let n = iw as usize * ih as usize;
+        let samples = match depth {
+            Depth::Sixteen => {
+                let mut v = Vec::with_capacity(n * 3);
+                for px in rgba.chunks_exact(4) {
+                    v.push(u16::from(px[0]) * 257);
+                    v.push(u16::from(px[1]) * 257);
+                    v.push(u16::from(px[2]) * 257);
+                }
+                Samples::Sixteen(v)
+            }
+            _ => {
+                let mut v = Vec::with_capacity(n * 3);
+                for px in rgba.chunks_exact(4) {
+                    v.extend_from_slice(&px[..3]);
+                }
+                Samples::Eight(v)
+            }
+        };
+        let alpha = keep_alpha.then(|| {
+            rgba.chunks_exact(4)
+                .map(|px| f32::from(px[3]) / 255.0)
+                .collect()
+        });
+        return (samples, alpha);
+    }
+
+    let lut: [f32; 256] = std::array::from_fn(|i| transfer.decode(i as f64 / 255.0) as f32);
+    let curve = Curve::new(transfer);
+    let mut res = Resampler::new(iw, ih, ow, oh);
+    let (iwu, ihu, owu, ohu) = (iw as usize, ih as usize, ow as usize, oh as usize);
+    let mut out8 = if depth == Depth::Sixteen {
+        Vec::new()
+    } else {
+        Vec::with_capacity(owu * ohu * 3)
+    };
+    let mut out16 = if depth == Depth::Sixteen {
+        Vec::with_capacity(owu * ohu * 3)
+    } else {
+        Vec::new()
+    };
+    const BAND: usize = 128;
+    let mut band_f32 = Vec::with_capacity(iwu * BAND * 4);
+    for y0 in (0..ihu).step_by(BAND) {
+        let rows = (ihu - y0).min(BAND);
+        band_f32.clear();
+        let slice = &rgba[y0 * iwu * 4..(y0 + rows) * iwu * 4];
+        for px in slice.chunks_exact(4) {
+            band_f32.push(lut[usize::from(px[0])]);
+            band_f32.push(lut[usize::from(px[1])]);
+            band_f32.push(lut[usize::from(px[2])]);
+            band_f32.push(1.0);
+        }
+        let (_, lin) = res.push(&band_f32);
+        if depth == Depth::Sixteen {
+            for &v in &lin {
+                out16.push(curve.code16(v));
+            }
+        } else {
+            for &v in &lin {
+                out8.push(curve.code8(v));
+            }
+        }
+    }
+    let samples = if depth == Depth::Sixteen {
+        Samples::Sixteen(out16)
+    } else {
+        Samples::Eight(out8)
+    };
+    let alpha = keep_alpha.then(|| {
+        let src: Vec<f32> = rgba
+            .chunks_exact(4)
+            .map(|px| f32::from(px[3]) / 255.0)
+            .collect();
+        resample_plane(&src, iw, ih, ow, oh)
+    });
+    (samples, alpha)
+}
+
+fn resample_samples(
+    samples: &Samples,
+    iw: u32,
+    ih: u32,
+    ow: u32,
+    oh: u32,
+    transfer: Transfer,
+    depth: Depth,
+) -> Result<Samples, Error> {
+    let curve = Curve::new(transfer);
+    let mut res = Resampler::new(iw, ih, ow, oh);
+    let (iwu, ihu, owu, ohu) = (iw as usize, ih as usize, ow as usize, oh as usize);
+    let mut out8 = if depth == Depth::Sixteen {
+        Vec::new()
+    } else {
+        Vec::with_capacity(owu * ohu * 3)
+    };
+    let mut out16 = if depth == Depth::Sixteen {
+        Vec::with_capacity(owu * ohu * 3)
+    } else {
+        Vec::new()
+    };
+    const BAND: usize = 128;
+    let mut band_f32 = Vec::with_capacity(iwu * BAND * 4);
+    let lut8: [f32; 256] = std::array::from_fn(|i| transfer.decode(i as f64 / 255.0) as f32);
+    for y0 in (0..ihu).step_by(BAND) {
+        let rows = (ihu - y0).min(BAND);
+        band_f32.clear();
+        match samples {
+            Samples::Eight(v) => {
+                for px in v[y0 * iwu * 3..(y0 + rows) * iwu * 3].chunks_exact(3) {
+                    band_f32.push(lut8[usize::from(px[0])]);
+                    band_f32.push(lut8[usize::from(px[1])]);
+                    band_f32.push(lut8[usize::from(px[2])]);
+                    band_f32.push(1.0);
+                }
+            }
+            Samples::Sixteen(v) => {
+                for px in v[y0 * iwu * 3..(y0 + rows) * iwu * 3].chunks_exact(3) {
+                    band_f32.push(transfer.decode(f64::from(px[0]) / 65535.0) as f32);
+                    band_f32.push(transfer.decode(f64::from(px[1]) / 65535.0) as f32);
+                    band_f32.push(transfer.decode(f64::from(px[2]) / 65535.0) as f32);
+                    band_f32.push(1.0);
+                }
+            }
+            Samples::Float(_) => {
+                return Err(Error::BadRequest("AI upscale expects integer samples"));
+            }
+        }
+        let (_, lin) = res.push(&band_f32);
+        if depth == Depth::Sixteen {
+            for &v in &lin {
+                out16.push(curve.code16(v));
+            }
+        } else {
+            for &v in &lin {
+                out8.push(curve.code8(v));
+            }
+        }
+    }
+    Ok(if depth == Depth::Sixteen {
+        Samples::Sixteen(out16)
+    } else {
+        Samples::Eight(out8)
+    })
+}
+
+fn resample_plane(src: &[f32], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<f32> {
+    if (iw, ih) == (ow, oh) {
+        return src.to_vec();
+    }
+    let mut res = Resampler::new(iw, ih, ow, oh);
+    let (iwu, ihu, owu, ohu) = (iw as usize, ih as usize, ow as usize, oh as usize);
+    let mut out = Vec::with_capacity(owu * ohu);
+    const BAND: usize = 128;
+    let mut band_f32 = Vec::with_capacity(iwu * BAND * 4);
+    for y0 in (0..ihu).step_by(BAND) {
+        let rows = (ihu - y0).min(BAND);
+        band_f32.clear();
+        for &a in &src[y0 * iwu..(y0 + rows) * iwu] {
+            band_f32.extend_from_slice(&[a, a, a, 1.0]);
+        }
+        let (_, lin) = res.push(&band_f32);
+        for px in lin.chunks_exact(3) {
+            out.push(px[1].clamp(0.0, 1.0));
+        }
+    }
+    out
 }
 
 /// The source's coverage plane (`width`, `height`, values), when some pixel is not opaque.
@@ -523,5 +878,39 @@ mod tests {
         }
         .normalised();
         assert_eq!(p.hdr, HdrOutput::Off);
+    }
+
+    #[test]
+    fn resample_rgba8_preserves_flat_colour_and_alpha() {
+        let mut rgba = Vec::with_capacity(16 * 12 * 4);
+        for _ in 0..16 * 12 {
+            rgba.extend_from_slice(&[64, 180, 220, 128]);
+        }
+        // Same size: 16-bit expands cleanly without resampling.
+        let (s16, a) = resample_rgba8(&rgba, 16, 12, 16, 12, Transfer::Srgb, Depth::Sixteen, true);
+        let Samples::Sixteen(v) = s16 else {
+            panic!("expected 16-bit");
+        };
+        assert_eq!(&v[..3], &[64 * 257, 180 * 257, 220 * 257]);
+        let a = a.expect("alpha");
+        assert_eq!(a.len(), 16 * 12);
+        assert!((a[0] - 128.0 / 255.0).abs() < 1e-4);
+
+        // Downscale 16×12 → 10×8 in Display P3 (sRGB transfer) and Adobe RGB (gamma 2.2).
+        for t in [Transfer::Srgb, Transfer::Gamma(563.0 / 256.0)] {
+            let (s8, a) = resample_rgba8(&rgba, 16, 12, 10, 8, t, Depth::Eight, true);
+            let Samples::Eight(v) = s8 else {
+                panic!("expected 8-bit");
+            };
+            assert_eq!(v.len(), 10 * 8 * 3);
+            for px in v.chunks_exact(3) {
+                assert!(px[0].abs_diff(64) <= 1, "{px:?}");
+                assert!(px[1].abs_diff(180) <= 1, "{px:?}");
+                assert!(px[2].abs_diff(220) <= 1, "{px:?}");
+            }
+            let a = a.expect("alpha");
+            assert_eq!(a.len(), 10 * 8);
+            assert!(a.iter().all(|&x| (x - 128.0 / 255.0).abs() < 0.02));
+        }
     }
 }

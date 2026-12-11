@@ -515,3 +515,62 @@ fn name_field_shows_a_composition_at_the_caret() {
     );
     assert!(d.field_text.is_none());
 }
+
+#[test]
+fn ai_upscale_row_appears_steps_and_fits_tallest_sheet() {
+    let mut c = choices().with_ai_models(vec![
+        (
+            "4x-nomos-webphoto-realplksr".into(),
+            "4× Nomos WebPhoto (RealPLKSR)".into(),
+        ),
+        ("1x-dejpg-realplksr".into(), "1× DeJPG (RealPLKSR)".into()),
+    ]);
+    // Hidden while Allow upscaling is off.
+    assert!(!c.start_rows().contains(&Row::AiUpscale));
+    // Shown right after Upscale once enabled.
+    assert!(c.step(Row::Upscale, 1));
+    assert!(c.s.upscale);
+    let rows = c.start_rows();
+    let up = rows.iter().position(|&r| r == Row::Upscale).unwrap();
+    assert_eq!(rows.get(up + 1), Some(&Row::AiUpscale));
+    assert_eq!(
+        row_value(&c, Row::AiUpscale, ""),
+        t!("convert-ai-upscale-classic")
+    );
+    // Cycles: Classic → AI (default) → Nomos → DeJPG → Classic.
+    assert!(c.step(Row::AiUpscale, 1));
+    assert!(c.s.ai_upscale && c.s.ai_upscale_model.is_empty());
+    assert_eq!(
+        row_value(&c, Row::AiUpscale, ""),
+        t!("convert-ai-upscale-default")
+    );
+    assert!(c.step(Row::AiUpscale, 1));
+    assert_eq!(c.s.ai_upscale_model, "4x-nomos-webphoto-realplksr");
+    assert_eq!(
+        row_value(&c, Row::AiUpscale, ""),
+        "4× Nomos WebPhoto (RealPLKSR)"
+    );
+    assert!(c.step(Row::AiUpscale, 1));
+    assert_eq!(c.s.ai_upscale_model, "1x-dejpg-realplksr");
+    assert!(c.step(Row::AiUpscale, 1));
+    assert!(!c.s.ai_upscale);
+
+    // Tallest possible column: lossy JPEG XL + Fit + Upscale + AI upscale (10 rows) must not
+    // overlap the Name field.
+    c.s.format = ConvertFormat::Jxl;
+    c.s.jxl_lossless = false;
+    c.s.resize = ConvertResize::Fit;
+    assert_eq!(c.start_rows().len(), START_ROWS + 1);
+    let v = setup_view(&c, "{name}", None);
+    let pal = Palette::dark();
+    let mut text = specular_gfx::Text::bundled_only();
+    let mut dl = DrawList::new(1.0);
+    let d = draw(&mut dl, &mut text, &pal, &v, SIZE, false, 1.0);
+    let field = d.field.unwrap();
+    for (r, row) in &d.rows {
+        assert!(
+            r.bottom() <= field.y,
+            "{row:?} {r:?} overlaps name field {field:?}"
+        );
+    }
+}
