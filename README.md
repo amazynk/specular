@@ -187,9 +187,9 @@ or [amazynk.com/specular](https://amazynk.com/specular).
 On x86_64, Specular needs AVX2 (x86-64-v3): Intel Core from Haswell (2013) on, AMD Zen or newer.
 
 > [!NOTE]
-> 0.1 is not signed yet, so macOS and Windows warn the first time you open it.
-> **macOS:** try to open it once, then System Settings → Privacy & Security → **Open Anyway**.
-> **Windows:** on the SmartScreen prompt, **More info** → **Run anyway**.
+> From 0.1.6 the macOS disk image is signed and notarised. The Windows installer is not signed
+> yet, so Windows warns the first time you open it: on the SmartScreen prompt, **More info** →
+> **Run anyway**.
 
 ### Build from source
 
@@ -288,7 +288,7 @@ Specular 0.1 is the first public release.
 | ✅ macOS, Apple Silicon | Builds and passes the test suite; speed not yet measured |
 | ✅ Windows 10 and 11, x64 | Builds and packages; some tests still fail on Windows |
 | 🚧 macOS, Intel | Builds; not yet tested on hardware |
-| 🚧 Packages | Built for every platform; not signed yet |
+| 🚧 Packages | Built for every platform; signed on macOS since 0.1.6, not yet on Windows |
 | 🚧 Translations | 19 languages; some were machine-drafted and await review by native speakers |
 
 Expect rough edges, especially in the specialist profiles. Files that don't open, or open wrong,

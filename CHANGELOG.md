@@ -6,8 +6,20 @@ All notable changes to Specular are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-11
+
+### Added
+
+- **AI upscale in Convert and Export.** When you enlarge a picture, Batch Convert and
+  Develop's Export can use a Local AI model in place of classic resampling; the same
+  models repair compression damage. Choose **AI upscale** in Settings › Local AI to
+  download one of three models. Like the other Local AI features it downloads only when
+  you ask, and it runs on your computer.
+
 ### Changed
 
+- **The macOS disk image is signed and notarised.** macOS now opens Specular without the
+  warning about an unidentified developer. The Windows installer is not signed yet.
 - **The Windows installer replaces a package of the same version.** Installing a rebuilt
   package over the same version used to leave two entries in Settings › Apps. The entry
   there now also links to where to get help and where new versions are.
