@@ -599,6 +599,7 @@ Choose sRGB under Colour profile to print without the profile.
 - HDR: PQ or HLG for AVIF, JPEG XL and PNG. These are HDR files in Rec. 2020.
 - HDR: Gain map for JPEG, AVIF and JPEG XL. SDR screens show the SDR picture, HDR screens the HDR one.
 - The HDR limit sets how bright an HDR file goes. HLG stops at 1000 nits.
+- AI upscale: when a size is set and enlarging is on, an installed model enlarges the photo in place of classic resampling. Not for HDR or float output. See [Local AI](ai#upscale).
 - Exif and XMP are copied. The photo is turned upright.
 
 Export runs in the background. Its progress shows in the downloads indicator, with Stop.

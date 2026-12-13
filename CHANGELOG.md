@@ -6,6 +6,11 @@ All notable changes to Specular are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **AI upscale in the manual.** The Local AI page lists its models and add-ons, Convert has
+  the steps to turn it on, and Develop's Export names the row.
+
 ## [0.1.6] - 2026-12-11
 
 ### Added
