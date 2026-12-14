@@ -271,6 +271,9 @@ pub enum Action {
     /// Writes copies of the image or the selection in another format, size or name
     /// (the convert dialog; the sources are never changed).
     Convert,
+    /// Upscales the open image once with an installed Local AI upscale model, showing the
+    /// result live in the viewer with Before/After, Split, and Save copy.
+    Upscale,
     /// Exports the image or the selection with one or more saved export recipes.
     ExportRecipes,
     /// Copies new photos and videos from a memory card, camera or phone into the pictures
@@ -1242,6 +1245,7 @@ impl Action {
         Action::CopyKeyImages,
         Action::ExportKeyImages,
         Action::Convert,
+        Action::Upscale,
         Action::ExportRecipes,
         Action::Import,
         Action::Paste,
@@ -1822,6 +1826,7 @@ impl Action {
         Action::CopyKeyImages,
         Action::ExportKeyImages,
         Action::Convert,
+        Action::Upscale,
         Action::ExportRecipes,
         Action::Import,
         Action::Paste,

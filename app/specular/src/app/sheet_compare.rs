@@ -675,6 +675,7 @@ impl App {
         if self.sheets.open.is_some() {
             return;
         }
+        self.upscale_close();
         let Some(id) = self.current_id() else { return };
         let Some(img) = self.images.get(&id) else {
             return;
@@ -726,7 +727,7 @@ impl App {
         }
     }
 
-    fn sheets_close(&mut self) {
+    pub(super) fn sheets_close(&mut self) {
         self.sheets.open = None;
         self.chrome.announce_status(t!("sheets-closed"));
         self.redraw = true;

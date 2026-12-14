@@ -68,6 +68,7 @@ const FILE: &[Line] = &[
     Act(Action::Rename),
     Act(Action::MoveToTrash),
     Act(Action::Convert),
+    Act(Action::Upscale),
     Sep,
     Act(Action::Share),
     Act(Action::Print),

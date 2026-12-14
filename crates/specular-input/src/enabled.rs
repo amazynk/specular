@@ -550,6 +550,7 @@ impl Action {
             Action::CopyImage
             | Action::ReadCodes
             | Action::FindText
+            | Action::Upscale
             | Action::FaceBoxes
             | Action::ExportFigure
             | Action::ToggleKeyImage

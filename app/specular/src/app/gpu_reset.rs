@@ -176,6 +176,7 @@ impl App {
         self.font_view.gpu_reset();
         self.text_view.gpu_reset();
         self.sheets.gpu_reset();
+        self.upscale.gpu_reset();
         self.welcome.gpu_reset();
         self.studies.gpu_reset();
         self.omero.gpu_reset();

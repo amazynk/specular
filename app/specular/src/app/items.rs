@@ -96,6 +96,8 @@ pub(in crate::app) const HOOK_NOT_NOW: u64 = BASE + 0x1A1;
 pub(in crate::app) const HOOK_REMOVE: u64 = BASE + 0x1A2;
 /// "Turn off desktop search?" (Settings › Integration; the Library and pictures stay).
 pub(in crate::app) const INTEGRATION_SEARCH_REMOVE: u64 = BASE + 0x1A3;
+/// "Open Local AI settings…" from the Upscale image… prompt when no model is installed.
+pub(in crate::app) const UPSCALE_SETTINGS: u64 = BASE + 0x1A4;
 
 #[cfg(test)]
 mod tests {
@@ -154,6 +156,7 @@ mod tests {
             HOOK_NOT_NOW,
             HOOK_REMOVE,
             INTEGRATION_SEARCH_REMOVE,
+            UPSCALE_SETTINGS,
         ];
         for (i, a) in ids.iter().enumerate() {
             assert!(!ids[i + 1..].contains(a), "item id {a:#x} is used twice");

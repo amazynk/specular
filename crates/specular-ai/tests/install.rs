@@ -625,3 +625,73 @@ fn addons_install_beside_the_size_stay_across_reinstalls_and_go_with_the_feature
     let left: Vec<_> = std::fs::read_dir(data.join("ai/models")).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn uses_catalogue_matches_library_tables_and_on_demand_features_install_with_catalogue() {
+    for feature in Feature::ALL {
+        let in_library = specular_library::ai::FEATURES
+            .iter()
+            .any(|t| t.feature == feature.id());
+        assert_eq!(
+            feature.uses_catalogue(),
+            in_library,
+            "Feature::{feature:?}.uses_catalogue() diverged from specular_library::ai::FEATURES"
+        );
+    }
+
+    let d = Dir::new("on-demand-with-catalogue");
+    let src = d.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let m = manifest(&[
+        entry(&src, "upscale", "4x-nomos", &bytes(4096, 1), &[]),
+        entry(&src, "masks", "sam", &bytes(4096, 2), &[]),
+        entry(&src, "speech", "whisper", &bytes(4096, 3), &[]),
+        entry(&src, "denoise", "ffdnet", &bytes(4096, 4), &[]),
+        entry(&src, "remove", "lama", &bytes(4096, 5), &[]),
+        entry(&src, "depth", "depth-v2", &bytes(4096, 6), &[]),
+    ]);
+    let db = d.path().join("library.sqlite3");
+    catalogue(&db, 2, |_| true);
+    let data = d.path().join("data");
+    let pack = Pack::new(
+        m,
+        &data,
+        Some(db.clone()),
+        Transports::default(),
+        Arc::new(|| {}),
+    )
+    .with_placeholders();
+
+    let on_demand = [
+        Feature::Upscale,
+        Feature::Masks,
+        Feature::Speech,
+        Feature::Denoise,
+        Feature::Remove,
+        Feature::Depth,
+    ];
+    for feature in on_demand {
+        assert!(pack.install(feature, Tier::Standard));
+    }
+    pack.join();
+    for feature in on_demand {
+        let st = pack
+            .status()
+            .into_iter()
+            .find(|s| s.feature == feature)
+            .unwrap();
+        assert_eq!(
+            st.state,
+            FeatureState::Installed,
+            "{feature} failed to install with a catalogue DB"
+        );
+        assert_eq!(pack.counts(feature), None);
+    }
+    for feature in on_demand {
+        assert!(pack.remove(feature));
+    }
+    pack.join();
+    let done = finished_ok(&pack);
+    assert_eq!(done.len(), on_demand.len());
+    assert!(pack.installed().is_empty());
+}

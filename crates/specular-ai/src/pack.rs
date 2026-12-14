@@ -527,13 +527,11 @@ impl Pack {
                     if let Some(c) = &catalogue {
                         specular_core::isolate::trip(c);
                     }
-                    let mut conn =
-                        match &catalogue {
-                            Some(p) => Some(specular_library::ai::open(p).map_err(|e| {
-                                InstallError::Io(std::io::Error::other(e.to_string()))
-                            })?),
-                            None => None,
-                        };
+                    let mut conn = if offer.feature.uses_catalogue() {
+                        open_conn(catalogue.as_deref())?
+                    } else {
+                        None
+                    };
                     store.install_with(&offer, transports.as_ref(), &t, conn.as_mut(), &how)
                 });
                 drop(work);
@@ -690,7 +688,11 @@ impl Pack {
                 if let Some(c) = &catalogue {
                     specular_core::isolate::trip(c);
                 }
-                let mut conn = open_conn(catalogue.as_deref())?;
+                let mut conn = if feature.uses_catalogue() {
+                    open_conn(catalogue.as_deref())?
+                } else {
+                    None
+                };
                 store.remove(feature, conn.as_mut())
             },
         );
@@ -849,6 +851,9 @@ impl Pack {
 
     /// Readable files and how many `feature`'s installed model has done.
     pub fn counts(&self, feature: Feature) -> Option<(u64, u64)> {
+        if !feature.uses_catalogue() {
+            return None;
+        }
         let model = self.index_models(feature).0?.key;
         let conn = self.conn().ok()??;
         specular_library::ai::counts(&conn, feature.id(), &model).ok()

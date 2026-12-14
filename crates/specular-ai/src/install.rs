@@ -512,7 +512,9 @@ impl Store {
             None,
         )?;
         let models = self.root.join("models");
-        if let Some(conn) = conn {
+        if let Some(conn) = conn
+            && offer.feature.uses_catalogue()
+        {
             specular_library::ai::install(conn, offer.feature.id())?;
         }
         let _g = self.lock.lock();
@@ -635,18 +637,9 @@ impl Store {
             self.write_state(&st)?;
             (gone, st)
         };
-        // Speech, Masks and Denoise keep nothing in the library (subtitles, masks and
-        // denoised pictures are in the cache).
+        // On-demand features keep nothing in the library catalogue.
         if let Some(conn) = conn
-            && !matches!(
-                feature,
-                Feature::Speech
-                    | Feature::Masks
-                    | Feature::Denoise
-                    | Feature::Remove
-                    | Feature::Depth
-                    | Feature::Upscale
-            )
+            && feature.uses_catalogue()
         {
             specular_library::ai::drop(conn, feature.id())?;
         }

@@ -86,6 +86,17 @@ impl Feature {
     pub const fn default_on(self) -> bool {
         true
     }
+
+    /// Whether this feature stores per-file index data in the Library SQLite catalogue.
+    ///
+    /// On-demand features (`Speech`, `Masks`, `Denoise`, `Remove`, `Depth`, `Upscale`)
+    /// have no catalogue tables — their outputs live only in cache or exported files.
+    pub const fn uses_catalogue(self) -> bool {
+        matches!(
+            self,
+            Feature::Search | Feature::Text | Feature::Culling | Feature::People
+        )
+    }
 }
 
 impl fmt::Display for Feature {

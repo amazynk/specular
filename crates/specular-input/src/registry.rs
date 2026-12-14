@@ -124,6 +124,7 @@ actions! {
     A::CopyKeyImages => "copy-key-images", "palette-copy-key-images", File, Viewer, "figures", "key-images";
     A::ExportKeyImages => "export-key-images", "palette-export-key-images", File, Viewer, "figures", "key-images";
     A::Convert => "convert", "palette-convert", File, Viewer, "files", "";
+    A::Upscale => "upscale", "palette-upscale", File, Viewer, "ai", "upscale";
     A::ExportRecipes => "export-recipes", "palette-export-recipes", File, Viewer, "export-recipes", "";
     A::Import => "import", "palette-import", File, Viewer, "files", "";
     A::Paste => "paste", "palette-paste", File, Viewer, "files", "";

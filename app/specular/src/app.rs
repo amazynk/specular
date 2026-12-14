@@ -133,6 +133,7 @@ mod setting_fields;
 mod sound_page;
 mod text_view;
 mod ui_guard;
+mod upscale_view;
 pub(crate) use science::{area_text, quantity_text};
 mod net;
 mod oct;
@@ -768,6 +769,8 @@ pub struct App {
     markup: markup::MarkupState,
     /// Two revisions of a sheet compared.
     sheets: sheet_compare::CompareState,
+    /// Live one-off viewer AI upscale preview (`upscale_view.rs`).
+    upscale: upscale_view::UpscaleState,
     convert: convert::ConvertState,
     export_recipes: export_recipes::RecipesState,
     /// Rename, copy / move to folder, rotation saved to files, their undo and redo.
@@ -1061,6 +1064,7 @@ pub fn run(
         measure: measure_tool::MeasureState::default(),
         markup: markup::MarkupState::default(),
         sheets: sheet_compare::CompareState::default(),
+        upscale: upscale_view::UpscaleState::default(),
         convert: convert::ConvertState::default(),
         export_recipes: export_recipes::RecipesState::default(),
         fileops: fileops::FileOps::default(),
@@ -2486,6 +2490,7 @@ impl App {
                         || self.measure_a11y_request(&req)
                         || self.markup_a11y_request(&req)
                         || self.sheets_a11y_request(&req)
+                        || self.upscale_a11y_request(&req)
                         || self.convert_a11y_request(&req)
                         || self.recipes_a11y_request(&req)
                         || self.fileops_a11y_request(&req)
@@ -2762,6 +2767,7 @@ impl App {
                 self.figure_lost(&task);
                 self.markup_lost(&task);
                 self.sheets_lost(&task);
+                self.upscale_lost(&task);
                 self.medical_lost(&task);
                 self.import_lost(&task);
                 self.map_tools_lost(&task);
@@ -3687,6 +3693,7 @@ impl App {
             }
             Action::ReadCodes => self.codes_read(),
             Action::FindText => self.find_text(),
+            Action::Upscale => self.upscale_open(),
             Action::FaceBoxes => self.toggle_face_boxes(),
             Action::CopyPath => {
                 if let Some(p) = self.current.and_then(|i| self.entries.get(i)) {
@@ -3928,6 +3935,7 @@ impl App {
                     && !self.welcome_item(id)
                     && !self.codes_item(id)
                     && !self.find_text_item(id)
+                    && !self.upscale_item(id)
                     && !self.player_item(id)
                     && !self.queue_item(id)
                 {
@@ -4411,9 +4419,11 @@ impl App {
         {
             return;
         }
-        // The markup tool and the sheet comparison take every key (zoom and pan still work),
-        // except while a confirmation is open.
-        if (self.markup.tool.is_some() || self.sheets.open.is_some())
+        // The markup tool, sheet comparison and live AI upscale take every key (zoom and pan
+        // still work), except while a confirmation is open.
+        if (self.markup.tool.is_some()
+            || self.sheets.open.is_some()
+            || self.upscale.open.is_some())
             && self.chrome.modal().is_none()
         {
             if ev.state == ElementState::Pressed {
@@ -4421,8 +4431,10 @@ impl App {
                 let text = ev.text.as_ref().map(|t| t.to_string());
                 if self.markup.tool.is_some() {
                     self.markup_key(combo.as_ref(), text.as_deref(), el);
-                } else {
+                } else if self.sheets.open.is_some() {
                     self.sheets_key(combo.as_ref(), el);
+                } else {
+                    self.upscale_key(combo.as_ref(), el);
                 }
             }
             return;
@@ -4730,6 +4742,13 @@ impl App {
             && button == MouseButton::Left
             && self.chrome.modal().is_none()
             && self.sheets_button(p, lp, down)
+        {
+            return;
+        }
+        if self.upscale.open.is_some()
+            && button == MouseButton::Left
+            && self.chrome.modal().is_none()
+            && self.upscale_button(lp, down)
         {
             return;
         }
@@ -5867,6 +5886,7 @@ impl App {
         let measure_view = self.measure_view().filter(|_| medical_on && !quiz_hides);
         let markup_view = self.markup_view().filter(|_| medical_on && !quiz_hides);
         let sheets_view = self.sheets_view().filter(|_| medical_on);
+        let upscale_view = self.upscale_view().filter(|_| medical_on);
         let medical_plane = self.medical_plane().filter(|_| medical_on);
         let medical_curve = self.medical_curve().filter(|_| medical_on).cloned();
         let mpr_rev = self.mpr_rev();
@@ -6257,6 +6277,27 @@ impl App {
             let ts = self.chrome.text_scale;
             let d = sheet_compare::draw(&mut self.dl, &mut gfx.text, &pal, v, area, rtl, ts);
             self.sheets.set_drawn(d);
+        }
+        // Live one-off viewer AI upscale preview (`upscale_view.rs`).
+        self.upscale.upload(&gfx.gpu, &mut gfx.ui);
+        if let Some(v) = &upscale_view {
+            let s = scale.max(0.1);
+            let area = specular_gfx::Rect::new(vp.x / s, vp.y / s, vp.w / s, vp.h / s);
+            let px = self.view.image_screen_rect();
+            let pic = specular_gfx::Rect::new(px.x / s, px.y / s, px.w / s, px.h / s);
+            let ts = self.chrome.text_scale;
+            let d = upscale_view::draw(
+                &mut self.dl,
+                &mut gfx.text,
+                &pal,
+                v,
+                self.upscale.texture(),
+                pic,
+                area,
+                rtl,
+                ts,
+            );
+            self.upscale.set_drawn(d);
         }
         // Develop: the developed picture, the filmstrip, the panel, the speed-edit readout.
         {
@@ -6921,6 +6962,10 @@ impl App {
             if let Some(v) = &sheets_view {
                 let sf = gfx.window.scale_factor() * self.ui_scale as f64;
                 self.sheets.a11y(&mut tree, v, sf);
+            }
+            if let Some(v) = &upscale_view {
+                let sf = gfx.window.scale_factor() * self.ui_scale as f64;
+                self.upscale.a11y(&mut tree, v, sf);
             }
             if let Some(v) = &anon_view {
                 let sf = gfx.window.scale_factor() * self.ui_scale as f64;
@@ -8761,6 +8806,7 @@ impl App {
             a.measure_tick();
             a.markup_tick();
             a.sheets_tick();
+            a.upscale_tick();
             a.convert_tick();
             a.recipes_tick();
             a.import_tick();
@@ -9061,6 +9107,7 @@ impl App {
         if self.anon_mask_motion(p)
             || self.markup_motion(p)
             || self.sheets_motion(p)
+            || self.upscale_motion(p)
             || self.measure_motion(p)
         {
             self.pointer = Some(p);
