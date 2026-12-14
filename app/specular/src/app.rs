@@ -5729,19 +5729,44 @@ impl App {
         // is drawn next (see "When to draw next").
         self.redraw = false;
         self.stage("first_frame_start");
+        if !self.recover_lost_gpu() {
+            return;
+        }
+        let Some((pw, ph)) = self.viewport_px() else {
+            return;
+        };
+        // After a skipped frame (hidden, minimised, or covered), try swapchain acquire before
+        // running layout, text shaping, or bumping `last_frame`, so occluded retries stay
+        // near-zero cost and do not prevent idle calibration from running.
+        let mut pre_acquired = None;
+        if self.frame_wait.is_some()
+            && !self.headless()
+            && let Some(gfx) = self.gfx.as_mut()
+        {
+            let t0 = Instant::now();
+            match gfx.surface.acquire(&gfx.gpu) {
+                Frame::Ready(f) => {
+                    pre_acquired = Some((f, t0.elapsed().as_secs_f64() * 1000.0));
+                }
+                Frame::Skip(why) => {
+                    self.frame_skipped(why);
+                    return;
+                }
+            }
+        }
+        let prev_last_frame = self.last_frame;
         let dt = t_frame
             .duration_since(self.last_frame)
             .as_secs_f32()
             .min(0.1);
         self.last_frame = t_frame;
-        if !self.recover_lost_gpu() {
-            return;
-        }
         let now = self.now();
         self.apply_settings(false);
         self.video_full_follow();
         self.note_book_page();
-        self.update_hdr_output(false);
+        if pre_acquired.is_none() {
+            self.update_hdr_output(false);
+        }
         self.update_display_colour();
         let i18n = I18n::global();
         if i18n.generation() != self.i18n_gen {
@@ -5753,9 +5778,6 @@ impl App {
         // The gallery and the start screen come and go by many paths: the title follows here.
         self.update_title();
         self.chrome.back_to_gallery = self.gallery_back_offered();
-        let Some((pw, ph)) = self.viewport_px() else {
-            return;
-        };
         let scale = self
             .gfx
             .as_ref()
@@ -7099,15 +7121,19 @@ impl App {
                 i.page_hold
             });
         let t_acquire = Instant::now();
-        let frame = match gfx.surface.acquire(&gfx.gpu) {
-            Frame::Ready(f) => f,
-            Frame::Skip(why) => {
-                // Still owed, but not asked for again at once (frame_wait.rs).
-                self.frame_skipped(why);
-                return;
-            }
+        let was_pre_acquired = pre_acquired.is_some();
+        let (frame, acquire_ms) = match pre_acquired.take() {
+            Some(pair) => pair,
+            None => match gfx.surface.acquire(&gfx.gpu) {
+                Frame::Ready(f) => (f, t_acquire.elapsed().as_secs_f64() * 1000.0),
+                Frame::Skip(why) => {
+                    // Still owed, but not asked for again at once (frame_wait.rs).
+                    self.last_frame = prev_last_frame;
+                    self.frame_skipped(why);
+                    return;
+                }
+            },
         };
-        let acquire_ms = t_acquire.elapsed().as_secs_f64() * 1000.0;
         let t_scene = Instant::now();
         let target = frame.texture.create_view(&Default::default());
         let mut enc = gfx
@@ -7569,6 +7595,11 @@ impl App {
         }
         self.frames += 1;
         self.frame_drawn();
+        if was_pre_acquired {
+            // Checked after present on the first frame back from occlusion so `set_hdr`
+            // never reconfigures the swapchain while a pre-acquired texture is held.
+            self.update_hdr_output(false);
+        }
         debug!(
             target: RENDER,
             "frame {} presented in {:.1} ms (acquire {acquire_ms:.1} ms; caused by {}); next frame: {}",
@@ -8698,7 +8729,7 @@ impl App {
         let cursor_wake = self.because(C::Dialogs, |a| a.cursor_tick());
         // Slices copied into the series folder (series mode).
         let series_wake = self.because(C::Watch, |a| a.series_watch_tick());
-        self.because(C::Gallery, |a| a.gallery_tick());
+        let gallery_tick_wake = self.because(C::Gallery, |a| a.gallery_tick());
         self.because(C::Gallery, |a| a.keywords_tick());
         self.because(C::Gallery, |a| a.meta_tick());
         // The OS memory-pressure level changed: re-plan prefetch, which drops far images and
@@ -8866,6 +8897,7 @@ impl App {
             .chain(gate_wake)
             .chain(cursor_wake)
             .chain(series_wake)
+            .chain(gallery_tick_wake)
             .chain(self.remote.script.screenshot_wake())
             .chain(self.remote_test_wake())
             .chain(self.events_wake())
@@ -9085,7 +9117,10 @@ impl App {
                     el.exit();
                 }
             }
-            WindowEvent::Resized(s) => self.resize(s.width, s.height),
+            WindowEvent::Resized(s) => {
+                self.frame_wait_seen();
+                self.resize(s.width, s.height);
+            }
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.scene = None;
                 self.redraw = true;
@@ -9217,9 +9252,11 @@ impl App {
             WindowEvent::Focused(true) => {
                 self.mods = ModifiersState::empty();
                 self.chrome_input(Input::Modifiers(Mods::NONE));
-                // A decoder may have been installed meanwhile.
+                // A decoder or desktop integration setting may have changed meanwhile.
                 self.decoders_focused();
+                self.desktop_focused();
                 self.devices.focused = true;
+                self.frame_wait_seen();
             }
             WindowEvent::Focused(false) => {
                 // Key releases go elsewhere now.

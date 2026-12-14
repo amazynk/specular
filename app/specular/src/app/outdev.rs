@@ -5,14 +5,12 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use specular_i18n::t;
-use specular_settings::{Origin, SoundChannels};
+use specular_settings::{Origin, Section, SoundChannels};
 use specular_video::audio::{AudioPlayer, OutputInfo, Silence};
 use specular_video::speakers::ChannelMode;
-use specular_widgets::Modal;
 
 use super::App;
 use crate::loader::ImageId;
@@ -33,6 +31,8 @@ pub(super) struct OutDev {
     moved: Option<Instant>,
     /// The output shown in Info for this image.
     shown: Option<(ImageId, OutputInfo)>,
+    /// Settings › Viewing was showing on the previous tick (triggers a one-shot refresh on entry).
+    showing_viewing: bool,
 }
 
 /// Moves no more often than this.
@@ -118,12 +118,18 @@ impl App {
             }
         }
         let playing = self.outdev_sound().is_some();
-        let settings_open = self.chrome.modal() == Some(Modal::Settings);
-        if (playing || settings_open) && self.outdev.watch.is_none() {
+        let viewing_sound = self.chrome.settings_showing(Section::Viewing);
+        let entered_viewing = viewing_sound && !self.outdev.showing_viewing;
+        self.outdev.showing_viewing = viewing_sound;
+        if (playing || viewing_sound) && self.outdev.watch.is_none() {
             self.outdev.watch = Some(sound::Watch::start(self.loader.waker()));
         }
         let Some(w) = &self.outdev.watch else { return };
-        w.active.store(playing || settings_open, Ordering::Relaxed);
+        let poll = playing || (viewing_sound && self.devices.focused);
+        w.set_active(poll);
+        if entered_viewing && !poll {
+            w.refresh();
+        }
         let devices = w.devices();
         if let Some(d) = &devices
             && self.outdev.offered.as_ref() != Some(d)

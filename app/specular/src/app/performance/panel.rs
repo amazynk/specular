@@ -12,8 +12,8 @@ use specular_core::paths::{
     Setting, Snapshot, Source, Task, TaskSnapshot, Trust, Unit, Why, selector,
 };
 use specular_i18n::{DateStyle, FluentValue, I18n, t};
-use specular_settings::Settings;
-use specular_widgets::{Modal, PanelAction, PanelEvent, PanelRow, SettingPanel};
+use specular_settings::{Section, Settings};
+use specular_widgets::{PanelAction, PanelEvent, PanelRow, SettingPanel};
 
 use super::{STATE, save};
 use crate::app::App;
@@ -44,10 +44,10 @@ pub(super) fn mark_stale() {
 }
 
 impl App {
-    /// Once per event-loop turn: rebuilds the panel while Settings is open. Returns when to
-    /// be woken for the next rebuild.
+    /// Once per event-loop turn: rebuilds the panel while Settings › Performance is open.
+    /// Polls every [`POLL`] only while calibration is running; at rest returns `None`.
     pub(crate) fn drain_paths_panel(&mut self) -> Option<Instant> {
-        let open = self.chrome.modal() == Some(Modal::Settings);
+        let open = self.chrome.settings_showing(Section::Performance);
         let now = Instant::now();
         let gen_ = I18n::global().generation();
         let mut p = POLLED.lock();
@@ -56,19 +56,17 @@ impl App {
         if !open {
             return None;
         }
-        if opened
-            || STALE.swap(false, Ordering::Relaxed)
-            || p.i18n_gen != gen_
-            || p.at.is_none_or(|t| now >= t)
-        {
-            p.at = Some(now + POLL);
+        let calibrating = super::calibrating();
+        let poll_due = calibrating && p.at.is_none_or(|t| now >= t);
+        if opened || STALE.swap(false, Ordering::Relaxed) || p.i18n_gen != gen_ || poll_due {
+            p.at = calibrating.then_some(now + POLL);
             p.i18n_gen = gen_;
             let panel = build(&super::snapshot(), &self.settings, unix_now());
             if self.chrome.set_setting_panel(UNDER, Some(panel)) {
                 self.redraw = true;
             }
         }
-        p.at
+        if calibrating { p.at } else { None }
     }
 
     /// The panel's buttons.

@@ -123,13 +123,12 @@ impl MachineFacts {
         }
         let gpu_path = Task::Inference.path_of(Engine::Gpu);
         let gpu_usable = gpu_path.is_some_and(|p| sel.trust(Task::Inference, p) != Trust::Blocked);
-        let hw = specular_core::HardwareProfile::detect();
         let power = specular_platform::power_state();
         MachineFacts {
             gpu,
             gpu_usable,
-            gpu_memory: adapter.and_then(|a| vram(a.vendor, a.device)),
-            ram: (hw.ram_total > 0).then_some(hw.ram_total),
+            gpu_memory: adapter.and_then(|a| cached_vram(a.vendor, a.device)),
+            ram: ram_total(),
             gpu_ms: gpu_path.and_then(calibrated_ms),
             cpu_ms: calibrated_ms(0),
             low_power: power.saving(),
@@ -178,6 +177,35 @@ fn calibrated_ms(path: usize) -> Option<f32> {
     }
     let e = sel.estimate(Task::Inference, path, c.key, c.mpx);
     Some(e.wall_us / 1e3)
+}
+
+/// Total system RAM (static for the life of the process).
+fn ram_total() -> Option<u64> {
+    static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *RAM.get_or_init(|| {
+        let hw = specular_core::HardwareProfile::detect();
+        (hw.ram_total > 0).then_some(hw.ram_total)
+    })
+}
+
+/// Cached [`vram`] lookup per PCI `(vendor, device)` so repeated page builds do not rescan
+/// `/sys/class/drm`.
+fn cached_vram(vendor: u32, device: u32) -> Option<u64> {
+    type Entry = ((u32, u32), Option<u64>);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<Entry>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(g) = cache.lock()
+        && let Some((_, bytes)) = g.iter().find(|(k, _)| *k == (vendor, device))
+    {
+        return *bytes;
+    }
+    let bytes = vram(vendor, device);
+    if let Ok(mut g) = cache.lock()
+        && !g.iter().any(|(k, _)| *k == (vendor, device))
+    {
+        g.push(((vendor, device), bytes));
+    }
+    bytes
 }
 
 /// Bytes of the GPU's own memory, from the driver: Linux amdgpu's `mem_info_vram_total`

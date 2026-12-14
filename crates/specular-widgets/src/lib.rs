@@ -1020,6 +1020,13 @@ impl Chrome {
         self.modal
     }
 
+    /// Whether Settings is open and showing `section` (selected directly or via search).
+    pub fn settings_showing(&self, section: specular_settings::Section) -> bool {
+        self.modal == Some(Modal::Settings)
+            && (!self.settings.search.trim().is_empty()
+                || self.sections().get(self.settings.section) == Some(&section))
+    }
+
     pub fn info_open(&self) -> bool {
         self.info_open
     }

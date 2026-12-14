@@ -159,6 +159,10 @@ struct Bar {
     active_at: f64,
     last_scroll: f32,
     last_draw: f64,
+    /// Drawn with a scrollbar in the current / previous frame: distinguishes a newly shown
+    /// area from one waking after [`IDLE`] to fade out.
+    drawn: bool,
+    was_drawn: bool,
 }
 
 /// A pointer grab on a scrollbar: dragging the thumb or paging by holding the track.
@@ -205,6 +209,8 @@ impl Scrollbars {
     pub(crate) fn begin_frame(&mut self) {
         for b in &mut self.bars {
             b.geo = None;
+            b.was_drawn = b.drawn;
+            b.drawn = false;
         }
     }
 
@@ -438,11 +444,6 @@ pub(crate) fn draw(ch: &mut Chrome, cx: &mut Ctx, a: Area, view: Rect, container
     let bars = &mut ch.bars;
     let b = &mut bars.bars[a.index()];
     let dt = ((now - b.last_draw) as f32).clamp(0.0, 0.1);
-    // An area that just appeared (panel opened, dialog shown) flashes its scrollbar once, so
-    // it is obvious that there is more to see.
-    if now - b.last_draw > 0.5 {
-        b.active_at = now;
-    }
     b.last_draw = now;
     b.area = view;
     if max <= 0.5 || view.h < MIN_THUMB {
@@ -450,6 +451,12 @@ pub(crate) fn draw(ch: &mut Chrome, cx: &mut Ctx, a: Area, view: Rect, container
         b.alpha = 0.0;
         return;
     }
+    // An area that just appeared (panel opened, dialog shown) or just became scrollable
+    // flashes its scrollbar once, so it is obvious that there is more to see.
+    if !b.was_drawn && !b.drawn {
+        b.active_at = now;
+    }
+    b.drawn = true;
     let track = Rect::new(
         container.right() - EDGE - HIT,
         view.y + ENDS,

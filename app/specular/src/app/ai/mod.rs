@@ -331,6 +331,7 @@ pub(crate) fn build(pack: &Pack, ctx: &Ctx) -> (AiPage, Outcome) {
         }
     }
     let page = page(pack, status, &facts, gpu, &sizes, &questions);
+    text_search::set_ready(pack.ocr_files().is_some());
     (page, out)
 }
 
@@ -802,6 +803,9 @@ pub(crate) fn open_url(url: String) {
 struct State {
     pages: Option<Pages>,
     opened: bool,
+    /// The last built page had active work (download, removal, engine check, or indexing)
+    /// that needs periodic refreshes while the Local AI section stays open.
+    active: bool,
     at: Option<Instant>,
     i18n_gen: u64,
     /// Work for the next build.
@@ -819,6 +823,7 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     pages: None,
     opened: false,
+    active: false,
     at: None,
     i18n_gen: u64::MAX,
     work: Vec::new(),
@@ -847,15 +852,51 @@ fn push(st: &mut State, w: Work) {
     }
 }
 
+/// Whether the Local AI page has live progress (a download, removal, engine check, or an
+/// active indexing pass) that warrants periodic rebuilding while visible.
+fn page_active(page: &AiPage, s: &Settings) -> bool {
+    let busy = |st: &AiRowState| {
+        matches!(
+            st,
+            AiRowState::Downloading { .. } | AiRowState::Removing
+        )
+    };
+    page.features.iter().any(|r| {
+        if busy(&r.state)
+            || r.addons.iter().any(|a| busy(&a.state))
+            || r.runs_on == Some(AiEngine::Cpu("checking"))
+        {
+            return true;
+        }
+        let AiRowState::Installed {
+            indexed: Some((done, total)),
+        } = r.state
+        else {
+            return false;
+        };
+        if done >= total {
+            return false;
+        }
+        match r.feature {
+            "search" => s.ai.search,
+            "text" => s.ai.text && page.text_indexing == Some(true),
+            "culling" => s.ai.culling,
+            "people" => s.ai.people && page.face_grouping == Some(true),
+            _ => false,
+        }
+    })
+}
+
 impl App {
-    /// Once per event-loop turn: the Local AI page while Settings is open, and the pack's
-    /// work (setting changes, the machine looked at again). Returns when to be woken for the
-    /// next rebuild (a build on the worker wakes the loop itself).
+    /// Once per event-loop turn: the Local AI page while Settings › Local AI is open, and
+    /// the pack's work (setting changes, the machine looked at again). Returns when to be
+    /// woken for the next rebuild (only while downloads, removals or indexing are active; a
+    /// build on the worker wakes the loop itself).
     pub(crate) fn drain_ai_page(&mut self) -> Option<Instant> {
         let screenshot = self.args.screenshot.is_some();
         index::frame_drawn(self.last_frame);
         self.ai_sideload_tick();
-        let open = self.chrome.modal() == Some(Modal::Settings);
+        let open = self.chrome.settings_showing(specular_settings::Section::Ai);
         let mut st = STATE.lock();
         if !screenshot {
             let s = &self.settings.ai;
@@ -879,7 +920,9 @@ impl App {
         }
         let pages = st.pages.get_or_insert_with(Pages::default);
         let mut out = None;
+        let mut active = None;
         if let Some((page, o)) = pages.take_all() {
+            active = Some(page_active(&page, &self.settings));
             if self.chrome.set_ai_page(&page) {
                 self.redraw = true;
             }
@@ -899,8 +942,12 @@ impl App {
             self.redraw = true;
         }
         let pack = pages.pack.clone();
+        if let Some(a) = active {
+            st.active = a;
+            st.at = a.then(|| Instant::now() + POLL);
+        }
         if let Some(pack) = &pack {
-            if st.indexer.is_none() {
+            if st.indexer.is_none() && self.settings.ai.search {
                 let cfg = index::Config {
                     on: self.settings.ai.search,
                     cache: self.thumb_cache(),
@@ -916,6 +963,8 @@ impl App {
                     cfg,
                     Arc::new(move || w()),
                 ));
+            }
+            if self.settings.ai.text {
                 let w = self.loader.waker();
                 text_index::start(
                     pack.clone(),
@@ -926,6 +975,9 @@ impl App {
                 );
             }
             text_index::set_on(self.settings.ai.text);
+            if changed {
+                text_index::poke();
+            }
             if let Some(ix) = &st.indexer {
                 if ix.on() != self.settings.ai.search {
                     ix.set_on(self.settings.ai.search);
@@ -976,16 +1028,15 @@ impl App {
         st.opened = open;
         let now = Instant::now();
         let gen_ = I18n::global().generation();
+        let poll_due = st.active && st.at.is_none_or(|t| now >= t);
         let due = !st.work.is_empty()
-            || open
-                && (opened
-                    || STALE.load(Ordering::Relaxed)
-                    || st.i18n_gen != gen_
-                    || st.at.is_none_or(|t| now >= t));
+            || open && (opened || STALE.load(Ordering::Relaxed) || st.i18n_gen != gen_ || poll_due);
         if due {
             if screenshot {
                 // No pack in screenshots: the page without models.
                 st.work.clear();
+                st.active = false;
+                st.at = None;
                 if self.chrome.set_ai_page(&AiPage::default()) {
                     self.redraw = true;
                 }
@@ -1007,12 +1058,13 @@ impl App {
                     return None;
                 }
                 st.work.clear();
+                // Wait for the build's wake instead of polling while it runs.
+                st.at = None;
             }
             STALE.store(false, Ordering::Relaxed);
-            st.at = Some(now + POLL);
             st.i18n_gen = gen_;
         }
-        if open { st.at } else { None }
+        if open && st.active { st.at } else { None }
     }
 
     /// What a build did: questions (a suggestion gets a notice), upgraded features.
@@ -1098,6 +1150,9 @@ impl App {
         ] {
             if is && !was {
                 push(&mut st, Work::Look(f, Why::On));
+            }
+            if is != was {
+                STALE.store(true, Ordering::Relaxed);
             }
         }
         for f in Feature::ALL {
@@ -1337,5 +1392,52 @@ mod tests {
         );
         assert_eq!(row("licence:file:///etc/passwd"), Follow::Nothing);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Local AI page polls only while a download, removal, engine check, or enabled
+    /// indexing pass is active; at rest it returns false so Settings idles cleanly.
+    #[test]
+    fn page_active_only_when_work_is_running() {
+        let mut s = Settings::default();
+        let mut row = AiFeatureRow {
+            feature: "search",
+            state: AiRowState::Available,
+            ..AiFeatureRow::default()
+        };
+        let page = |row: AiFeatureRow| AiPage {
+            features: vec![row],
+            ..AiPage::default()
+        };
+        assert!(!page_active(&AiPage::default(), &s));
+        assert!(!page_active(&page(row.clone()), &s));
+
+        row.state = AiRowState::Downloading {
+            done: 10,
+            total: 100,
+        };
+        assert!(page_active(&page(row.clone()), &s));
+
+        row.state = AiRowState::Removing;
+        assert!(page_active(&page(row.clone()), &s));
+
+        // Installed and fully indexed: idle.
+        row.state = AiRowState::Installed {
+            indexed: Some((50, 50)),
+        };
+        s.ai.search = true;
+        assert!(!page_active(&page(row.clone()), &s));
+
+        // Installed with unfinished indexing: active only when enabled.
+        row.state = AiRowState::Installed {
+            indexed: Some((10, 50)),
+        };
+        assert!(page_active(&page(row.clone()), &s));
+        s.ai.search = false;
+        assert!(!page_active(&page(row.clone()), &s));
+
+        // Engine check in progress.
+        row.state = AiRowState::Installed { indexed: None };
+        row.runs_on = Some(AiEngine::Cpu("checking"));
+        assert!(page_active(&page(row), &s));
     }
 }

@@ -189,7 +189,11 @@ fn run(pack: &Pack, sh: &Shared, wake: &Arc<dyn Fn() + Send + Sync>) {
         let cfg = {
             let mut g = sh.cfg.lock();
             if !g.1 {
-                sh.cv.wait_for(&mut g, TICK);
+                if !g.0.on && loaded.is_none() {
+                    sh.cv.wait(&mut g);
+                } else {
+                    sh.cv.wait_for(&mut g, TICK);
+                }
             }
             g.1 = false;
             g.0.clone()

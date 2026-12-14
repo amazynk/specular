@@ -4,6 +4,7 @@
 //! editor). The values replaced are recorded, and removal puts them back, unless the user
 //! has picked another application since.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -212,9 +213,10 @@ pub(super) fn status(env: &Env) -> (State, Vec<String>) {
     let me = desktop_id();
     let types = env.default_viewer_types();
     let total = types.len();
+    let mut apps = MimeApps::load(env);
     let ours = types
         .iter()
-        .filter(|m| effective_default(env, m).as_deref() == Some(me.as_str()))
+        .filter(|m| apps.effective_default(env, m).as_deref() == Some(me.as_str()))
         .count();
     let state = if ours == total {
         State::On
@@ -224,6 +226,62 @@ pub(super) fn status(env: &Env) -> (State, Vec<String>) {
         State::Off
     };
     (state, vec![format!("{ours}/{total}")])
+}
+
+/// Parsed `mimeapps.list` files in spec precedence order, with a per-lookup cache of
+/// installed `.desktop` ids so checking many MIME types does not reopen and reparse every
+/// list per type.
+struct MimeApps {
+    files: Vec<KeyFile>,
+    installed: HashMap<String, bool>,
+}
+
+impl MimeApps {
+    fn load(env: &Env) -> MimeApps {
+        let mut dirs: Vec<PathBuf> = vec![env.config_home.clone()];
+        dirs.extend(env.config_dirs.iter().cloned());
+        dirs.push(env.data_home.join("applications"));
+        dirs.extend(env.data_dirs.iter().map(|d| d.join("applications")));
+        let mut names: Vec<String> = env
+            .desktops
+            .iter()
+            .map(|d| format!("{}-mimeapps.list", d.to_lowercase()))
+            .collect();
+        names.push("mimeapps.list".into());
+        let mut files = Vec::new();
+        for dir in &dirs {
+            for name in &names {
+                if let Ok(text) = fs::read_to_string(dir.join(name)) {
+                    files.push(KeyFile::parse(&text));
+                }
+            }
+        }
+        MimeApps {
+            files,
+            installed: HashMap::new(),
+        }
+    }
+
+    fn effective_default(&mut self, env: &Env, mime: &str) -> Option<String> {
+        for kf in &self.files {
+            if let Some(v) = kf.get(DEFAULTS, mime) {
+                for id in split_list(v) {
+                    let ok = match self.installed.get(id) {
+                        Some(&v) => v,
+                        None => {
+                            let v = installed(env, id);
+                            self.installed.insert(id.to_owned(), v);
+                            v
+                        }
+                    };
+                    if ok {
+                        return Some(id.to_owned());
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Whether a desktop file with this id is installed.
@@ -443,6 +501,27 @@ mod tests {
             Err(Error::Unrecognized(..))
         ));
         assert_eq!(fs::read(mimeapps_path(&env)).unwrap(), b"\xff\xfe[Default");
+        test_env::cleanup(&env);
+    }
+
+    #[test]
+    fn cached_mimeapps_matches_effective_default_across_lists() {
+        let mut env = setup("viewer-cached");
+        env.desktops = vec!["GNOME".into()];
+        let desk = env.config_home.join("gnome-mimeapps.list");
+        fs::write(
+            &desk,
+            "[Default Applications]\nimage/jpeg=missing.desktop;org.gnome.Loupe.desktop;\n",
+        )
+        .unwrap();
+        let mut apps = MimeApps::load(&env);
+        for mime in ["image/jpeg", "image/png", "text/plain", "image/webp"] {
+            assert_eq!(
+                apps.effective_default(&env, mime),
+                effective_default(&env, mime),
+                "mismatch for {mime}"
+            );
+        }
         test_env::cleanup(&env);
     }
 }

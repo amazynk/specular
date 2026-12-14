@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use parking_lot::{Condvar, Mutex};
+
 use specular_ai::ocr::{DetPick, KeyPart, Ocr, OcrFiles, TextLine};
 use specular_ai::{Feature, Pack};
 use specular_core::CancelToken;
@@ -34,10 +36,37 @@ const MAX_PIXELS: u64 = 24_000_000;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 static ON: AtomicBool = AtomicBool::new(false);
+/// `(poked)`: wakes the worker when `ON` flips or the pack changes, so it sleeps without
+/// polling while Text is off.
+static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// Text's switch, as the app has it.
 pub(crate) fn set_on(on: bool) {
-    ON.store(on, Ordering::Relaxed);
+    if ON.swap(on, Ordering::AcqRel) != on {
+        poke();
+    }
+}
+
+/// Wakes the worker (models installed or removed).
+pub(crate) fn poke() {
+    *GATE.0.lock() = true;
+    GATE.1.notify_one();
+}
+
+fn wait_while_off() {
+    let mut poked = GATE.0.lock();
+    while !ON.load(Ordering::Acquire) && !*poked {
+        GATE.1.wait(&mut poked);
+    }
+    *poked = false;
+}
+
+fn sleep_or_wake(d: Duration) {
+    let mut poked = GATE.0.lock();
+    if !*poked {
+        GATE.1.wait_for(&mut poked, d);
+    }
+    *poked = false;
 }
 
 /// Starts the worker once (it lives as long as the app).
@@ -146,9 +175,10 @@ fn run(pack: &Pack, gpu: Option<(wgpu::Device, wgpu::Queue)>, wake: &(dyn Fn() +
     // The key readings were last re-keyed to.
     let mut rekeyed = String::new();
     loop {
+        let on = ON.load(Ordering::Acquire);
         let files = pack.ocr_files();
         super::text_search::set_ready(files.is_some());
-        let wanted = ON.load(Ordering::Relaxed)
+        let wanted = on
             && files.is_some()
             && pack.text_indexing() == Some(true)
             && pack.catalogue().is_some();
@@ -156,7 +186,11 @@ fn run(pack: &Pack, gpu: Option<(wgpu::Device, wgpu::Queue)>, wake: &(dyn Fn() +
             if !wanted {
                 loaded = None;
             }
-            std::thread::sleep(IDLE);
+            if !on {
+                wait_while_off();
+            } else {
+                sleep_or_wake(IDLE);
+            }
             continue;
         }
         let files = files.expect("checked above");
@@ -170,7 +204,7 @@ fn run(pack: &Pack, gpu: Option<(wgpu::Device, wgpu::Queue)>, wake: &(dyn Fn() +
                 Ok(o) => loaded = Some((files.clone(), o)),
                 Err(e) => {
                     specular_log::warn!(target: specular_log::JOBS, "ai: text models: {e}");
-                    std::thread::sleep(IDLE * 12);
+                    sleep_or_wake(IDLE * 12);
                     continue;
                 }
             }
@@ -183,11 +217,11 @@ fn run(pack: &Pack, gpu: Option<(wgpu::Device, wgpu::Queue)>, wake: &(dyn Fn() +
             continue;
         };
         let Ok(mut conn) = specular_library::ai::open(path) else {
-            std::thread::sleep(IDLE);
+            sleep_or_wake(IDLE);
             continue;
         };
         if !specular_library::ai::has(&conn, Feature::Text.id()).unwrap_or(false) {
-            std::thread::sleep(IDLE);
+            sleep_or_wake(IDLE);
             continue;
         }
         if rekeyed != key {
@@ -217,7 +251,7 @@ fn run(pack: &Pack, gpu: Option<(wgpu::Device, wgpu::Queue)>, wake: &(dyn Fn() +
         if pending.is_empty() {
             after = 0;
             drop(conn);
-            std::thread::sleep(IDLE * 6);
+            sleep_or_wake(IDLE * 6);
             continue;
         }
         for p in pending {

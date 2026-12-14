@@ -372,11 +372,18 @@ pub fn list() -> Devices {
 /// How often the devices are listed while sound plays.
 const POLL: Duration = Duration::from_secs(2);
 
-/// Lists the devices on its own thread: every [`POLL`] while `active`, and once when asked.
+/// Commands sent to the [`Watch`] worker thread.
+enum WatchCmd {
+    Refresh,
+    Wake,
+}
+
+/// Lists the devices on its own thread: every [`POLL`] while active, and once when asked.
+/// When inactive it blocks on its channel without waking.
 pub struct Watch {
     latest: Arc<Mutex<Option<Devices>>>,
-    pub active: Arc<AtomicBool>,
-    poke: Option<mpsc::Sender<()>>,
+    active: Arc<AtomicBool>,
+    poke: Option<mpsc::Sender<WatchCmd>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -385,7 +392,7 @@ impl Watch {
     pub fn start(wake: Arc<dyn Fn() + Send + Sync>) -> Watch {
         let latest: Arc<Mutex<Option<Devices>>> = Arc::default();
         let active = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel::<()>();
+        let (tx, rx) = mpsc::channel::<WatchCmd>();
         let thread = {
             let latest = Arc::clone(&latest);
             let active = Arc::clone(&active);
@@ -398,13 +405,19 @@ impl Watch {
                         if changed {
                             wake();
                         }
-                        // Asked (or every POLL while active); gone when the watch goes.
+                        // Asked (or every POLL while active); parks in recv() while inactive.
                         loop {
-                            match rx.recv_timeout(POLL) {
-                                Ok(()) => break,
+                            let r = if active.load(Ordering::Acquire) {
+                                rx.recv_timeout(POLL)
+                            } else {
+                                rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                            };
+                            match r {
+                                Ok(WatchCmd::Refresh) => break,
+                                Ok(WatchCmd::Wake) => {}
                                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                                    if active.load(Ordering::Relaxed) {
+                                    if active.load(Ordering::Acquire) {
                                         break;
                                     }
                                 }
@@ -422,10 +435,25 @@ impl Watch {
         }
     }
 
+    /// Enables or disables periodic polling. Turning it on refreshes right away; turning it
+    /// off lets the worker park without waking until needed again.
+    pub fn set_active(&self, on: bool) {
+        let was = self.active.swap(on, Ordering::AcqRel);
+        if was != on
+            && let Some(p) = &self.poke
+        {
+            let _ = p.send(if on {
+                WatchCmd::Refresh
+            } else {
+                WatchCmd::Wake
+            });
+        }
+    }
+
     /// Lists again now.
     pub fn refresh(&self) {
         if let Some(p) = &self.poke {
-            let _ = p.send(());
+            let _ = p.send(WatchCmd::Refresh);
         }
     }
 

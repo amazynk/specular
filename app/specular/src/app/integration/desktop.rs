@@ -13,7 +13,7 @@ use crossbeam_channel::{Receiver, Sender};
 use specular_i18n::{I18n, t};
 use specular_log::{SETTINGS, info};
 use specular_platform::integration::{self as int, Env, OptionId, State, Status, Unavailable};
-use specular_widgets::{Modal, SettingStatus};
+use specular_widgets::SettingStatus;
 
 use crate::app::App;
 
@@ -21,7 +21,8 @@ mod extra_types;
 
 pub(super) const EXTRA_TYPES_UNDER: &str = extra_types::UNDER;
 
-/// How often the Integration page re-reads the state while the settings are open.
+/// Minimum gap between automatic Integration refreshes (opening the section or returning
+/// focus to it).
 const REFRESH: Duration = Duration::from_secs(3);
 
 enum Msg {
@@ -44,6 +45,7 @@ pub(in crate::app) struct Desktop {
     busy: Option<OptionId>,
     refreshed: Option<Instant>,
     refreshing: bool,
+    showing: bool,
     started: bool,
     wallpaper: bool,
     noted: Option<PathBuf>,
@@ -80,6 +82,7 @@ impl Desktop {
             busy: None,
             refreshed: None,
             refreshing: false,
+            showing: false,
             started: false,
             wallpaper: false,
             noted: None,
@@ -175,13 +178,15 @@ impl App {
             self.on_desktop(m);
         }
         self.drain_extra_types();
+        let showing = self
+            .chrome
+            .settings_showing(specular_settings::Section::Integration);
         let d = &mut self.integration.desktop;
-        let settings_open = self.chrome.modal() == Some(Modal::Settings);
-        if settings_open
-            && !d.refreshing
-            && d.busy.is_none()
-            && d.refreshed.is_none_or(|t| t.elapsed() >= REFRESH)
-        {
+        let entered = showing && !d.showing;
+        d.showing = showing;
+        let stale = d.refreshed.is_none()
+            || (entered && d.refreshed.is_some_and(|t| t.elapsed() >= REFRESH));
+        if showing && !d.refreshing && d.busy.is_none() && stale {
             self.refresh_desktop();
         }
         let gen_ = I18n::global().generation();
@@ -244,6 +249,24 @@ impl App {
                     Err(e) => specular_log::warn!(target: SETTINGS, "single instance: {e}"),
                 }
             }
+        }
+    }
+
+    /// The window regained focus: if Settings › Integration is showing, re-read its state
+    /// (the user may have changed default apps in system settings meanwhile).
+    pub(in crate::app) fn desktop_focused(&mut self) {
+        if !self
+            .chrome
+            .settings_showing(specular_settings::Section::Integration)
+        {
+            return;
+        }
+        let d = &self.integration.desktop;
+        if !d.refreshing
+            && d.busy.is_none()
+            && d.refreshed.is_none_or(|t| t.elapsed() >= REFRESH)
+        {
+            self.refresh_desktop();
         }
     }
 

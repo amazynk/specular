@@ -576,21 +576,6 @@ impl Gallery {
         if let Some(t) = self.library_wake() {
             soon(t);
         }
-        // Folder changes are taken once they settle: wake then, as cull does.
-        if let Some(t) = self.watch.as_ref().and_then(|w| w.due()) {
-            soon(
-                t.saturating_duration_since(std::time::Instant::now())
-                    .as_secs_f64(),
-            );
-        }
-        // Thumbnails refused for memory: look again whether they fit.
-        if self
-            .failed
-            .values()
-            .any(|e| model::needs_memory(e).is_some())
-        {
-            soon((self.memory_retry_at - now).max(0.0));
-        }
         // Uploads the budget left for later; full quality once a fling has come to rest.
         if self.upload_more || std::mem::take(&mut self.engine_retry) {
             soon(0.0);

@@ -110,7 +110,7 @@ impl FolderWatch {
         recursive: bool,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> notify::Result<FolderWatch> {
-        let mut w = FolderWatch::unwatched(dir, wake, Arc::default(), None)?;
+        let mut w = FolderWatch::unwatched(dir, wake, Arc::default(), None, false)?;
         w.watcher.watch(
             dir,
             if recursive {
@@ -129,21 +129,25 @@ impl FolderWatch {
         if NATIVE_RECURSIVE {
             return FolderWatch::new(root, true, wake);
         }
-        let mut w = FolderWatch::unwatched(root, wake, Arc::default(), None)?;
+        let mut w = FolderWatch::unwatched(root, wake, Arc::default(), None, false)?;
         w.folders = Some(Folders::default());
         Ok(w)
     }
 
     /// A watcher that watches nothing yet, collecting into `pending`; with `tap`, events that
-    /// may add or remove folders are also sent there (see [`TreeWatch`]).
+    /// may add or remove folders are also sent there (see [`TreeWatch`]). When `skip_hidden`
+    /// is set, events whose paths are all hidden relative to `dir` (name starting with `.`)
+    /// are ignored without waking the caller.
     fn unwatched(
         dir: &Path,
         wake: Arc<dyn Fn() + Send + Sync>,
         pending: Arc<Mutex<Pending>>,
         tap: Option<Sender<Tap>>,
+        skip_hidden: bool,
     ) -> notify::Result<FolderWatch> {
         use notify::EventKind;
         let p = pending.clone();
+        let root = dir.to_path_buf();
         // FSEvents reports paths with symlinks resolved (/var is /private/var): put them back
         // under `dir` as it was given, which is how the callers know the files.
         let alias = std::fs::canonicalize(dir)
@@ -169,6 +173,13 @@ impl FolderWatch {
                         }
                         if matches!(ev.kind, EventKind::Access(_)) {
                             return;
+                        }
+                        if skip_hidden && !ev.need_rescan() {
+                            let had_paths = !ev.paths.is_empty();
+                            ev.paths.retain(|path| !is_hidden_under(&root, path));
+                            if had_paths && ev.paths.is_empty() {
+                                return;
+                            }
                         }
                         if tapped.is_none()
                             && matches!(
@@ -293,6 +304,15 @@ impl Drop for FolderWatch {
     }
 }
 
+/// Whether `path` sits at or under a hidden entry (name starting with `.`) relative to `root`.
+fn is_hidden_under(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    rel.components()
+        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+}
+
 /// The settled changes of `pending` (see [`FolderWatch::take`]).
 fn take(pending: &Mutex<Pending>, now: Instant) -> Option<Changes> {
     let mut st = pending.lock();
@@ -411,7 +431,7 @@ impl TreeWatch {
 
     /// Whether this watches `dir` as asked (else a new one is needed).
     pub fn is(&self, dir: &Path, depth: u32, show_hidden: bool) -> bool {
-        self.dir == dir && self.depth == depth && (depth == 0 || self.show_hidden == show_hidden)
+        self.dir == dir && self.depth == depth && self.show_hidden == show_hidden
     }
 
     pub fn dir(&self) -> &Path {
@@ -481,6 +501,7 @@ impl Keeper {
             self.wake.clone(),
             self.pending.clone(),
             per_folder.then(|| tap.clone()),
+            !self.show_hidden,
         )
         .and_then(|mut w| {
             if per_folder {
@@ -979,7 +1000,8 @@ mod tests {
         let root = tmp_tree("treewatch-flat");
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let w = TreeWatch::start("test-watch", &root, 0, false, Arc::new(|| {}));
-        assert!(w.is(&root, 0, true));
+        assert!(w.is(&root, 0, false));
+        assert!(!w.is(&root, 0, true));
         assert!(!w.is(&root, 1, false));
         let t = Instant::now();
         while !w.ready() && !w.failed() {
@@ -995,6 +1017,62 @@ mod tests {
         let (paths, _) = collect(&w, Duration::from_secs(10), |p, _| !p.is_empty());
         assert!(paths.contains(&root.join("new.jpg")), "{paths:?}");
         assert!(!paths.contains(&root.join("sub/below.jpg")));
+        drop(w);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Dotfile churn (e.g. `~/.zsh_history`, `~/.xsession-errors` in a home folder) neither
+    /// wakes the UI nor queues changes while `show_hidden` is off, whereas an atomic rename
+    /// from a hidden temp file to a visible file is still reported.
+    #[test]
+    fn hidden_files_do_not_wake_when_not_shown() {
+        assert!(is_hidden_under(Path::new("/home/u"), Path::new("/home/u/.zsh_history")));
+        assert!(is_hidden_under(Path::new("/home/u"), Path::new("/home/u/.cache/x")));
+        assert!(!is_hidden_under(Path::new("/home/u/.config"), Path::new("/home/u/.config/a.jpg")));
+        assert!(!is_hidden_under(Path::new("/home/u"), Path::new("/home/u/a.jpg")));
+
+        let root = tmp_tree("treewatch-hidden");
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w_wake = wakes.clone();
+        let w = TreeWatch::start(
+            "test-watch-hidden",
+            &root,
+            0,
+            false,
+            Arc::new(move || {
+                w_wake.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let t = Instant::now();
+        while !w.ready() && !w.failed() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if w.failed() {
+            std::fs::remove_dir_all(&root).ok();
+            return;
+        }
+        // Drain any initial startup rescan before testing hidden writes.
+        let _ = collect(&w, Duration::from_millis(350), |_, _| false);
+        wakes.store(0, Ordering::Relaxed);
+
+        std::fs::write(root.join(".zsh_history"), b"ls\n").unwrap();
+        std::fs::write(root.join(".xsession-errors"), b"warn\n").unwrap();
+        std::thread::sleep(SETTLE + Duration::from_millis(150));
+        assert_eq!(w.take(Instant::now()), None, "hidden writes must not queue changes");
+        assert_eq!(
+            wakes.load(Ordering::Relaxed),
+            0,
+            "hidden writes must not wake the event loop"
+        );
+
+        // Atomic save from hidden temp file to visible image is still delivered.
+        std::fs::write(root.join(".tmp.jpg"), b"x").unwrap();
+        std::fs::rename(root.join(".tmp.jpg"), root.join("saved.jpg")).unwrap();
+        let (paths, _) = collect(&w, Duration::from_secs(10), |p, _| {
+            p.contains(&root.join("saved.jpg"))
+        });
+        assert!(paths.contains(&root.join("saved.jpg")), "{paths:?}");
         drop(w);
         std::fs::remove_dir_all(&root).ok();
     }

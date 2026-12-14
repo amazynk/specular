@@ -155,3 +155,69 @@ fn paging_keys_scroll_the_focused_panel() {
         assert!(!c.input(&key(NamedKey::PageDown), st, 1.4).consumed);
     });
 }
+
+/// An open scrollable dialog (Settings) flashes its scrollbar once, fades it out after `IDLE`,
+/// and then asks for no further frames (never loops every second at idle).
+#[test]
+fn settings_scrollbar_fades_out_and_goes_idle() {
+    use specular_gfx::{DrawList, Text};
+    use specular_theme::Palette;
+
+    with_state(STATES[3], |st| {
+        let mut c = Chrome::new();
+        c.set_size(900.0, 600.0);
+        c.open_modal(crate::Modal::Settings);
+        let mut dl = DrawList::new(1.0);
+        let mut text = Text::new();
+        let pal = Palette::dark();
+
+        let mut now = 10.0;
+        let mut frames = 0;
+        let settled = loop {
+            dl.clear(1.0);
+            let wake = c.draw(&mut dl, &mut text, st, &pal, now);
+            frames += 1;
+            let Some(wait) = wake else {
+                break true;
+            };
+            if frames > 200 {
+                break false;
+            }
+            now += wait.max(1.0 / 60.0);
+        };
+        assert!(
+            settled,
+            "Settings scrollbar must settle to idle instead of looping (still waking at t={now:.2})"
+        );
+        // Closing and reopening flashes the scrollbar again, then settles back to idle.
+        c.close_modal();
+        for _ in 0..30 {
+            dl.clear(1.0);
+            now += 1.0 / 60.0;
+            if c.draw(&mut dl, &mut text, st, &pal, now).is_none() {
+                break;
+            }
+        }
+        c.open_modal(crate::Modal::Settings);
+        dl.clear(1.0);
+        now += 1.0;
+        assert!(
+            c.draw(&mut dl, &mut text, st, &pal, now).is_some(),
+            "reopening Settings flashes the scrollbar"
+        );
+        let mut frames = 0;
+        let resettled = loop {
+            dl.clear(1.0);
+            let wake = c.draw(&mut dl, &mut text, st, &pal, now);
+            frames += 1;
+            let Some(wait) = wake else {
+                break true;
+            };
+            if frames > 200 {
+                break false;
+            }
+            now += wait.max(1.0 / 60.0);
+        };
+        assert!(resettled, "reopened Settings must settle to idle again");
+    });
+}

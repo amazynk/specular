@@ -2625,9 +2625,11 @@ impl App {
 
 impl App {
     /// Once per event-loop turn: listing chunks, finished thumbnails, folder changes, timers.
-    pub(super) fn gallery_tick(&mut self) {
+    /// Returns when to wake again for pending folder-watch settle or memory-retry checks
+    /// without forcing a redraw when nothing changed.
+    pub(super) fn gallery_tick(&mut self) -> Option<Instant> {
         if self.gallery.engine.is_none() && self.gallery.transition.is_none() {
-            return;
+            return None;
         }
         use scrollbench::{T_DRIVE, T_LAYOUT, T_MSG, T_READY, T_REST, T_SIMILAR, T_WATCH};
         let t_tick = Instant::now();
@@ -2658,8 +2660,7 @@ impl App {
         if let Some(w) = &self.gallery.watch
             && let Some(ch) = w.take(Instant::now())
         {
-            self.gallery_changes(ch);
-            changed = true;
+            changed |= self.gallery_changes(ch);
         }
         self.gallery.lap(T_WATCH, &mut lap);
         self.similar_tick();
@@ -2743,10 +2744,23 @@ impl App {
         if changed {
             self.redraw = true;
         }
+        let mut wake: Option<Instant> = self.gallery.watch.as_ref().and_then(|w| w.due());
+        if self.gallery.active
+            && self
+                .gallery
+                .failed
+                .values()
+                .any(|e| model::needs_memory(e).is_some())
+        {
+            let left = (self.gallery.memory_retry_at - now).max(0.0);
+            let at = Instant::now() + Duration::from_secs_f64(left);
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
         self.gallery.lap(T_REST, &mut lap);
         if let Some(b) = self.gallery.sbench.as_mut() {
             b.prof.tick += t_tick.elapsed().as_secs_f32() * 1000.0;
         }
+        wake
     }
 
     fn gallery_msg(&mut self, m: Msg, now: f64) {
@@ -3147,20 +3161,23 @@ impl App {
                 ga.selected.insert(to.clone());
             }
         }
-        self.gallery_changes(specular_thumbs::watch::Changes {
+        if self.gallery_changes(specular_thumbs::watch::Changes {
             paths,
             rescan: false,
-        });
+        }) {
+            self.redraw = true;
+        }
     }
 
-    /// Changes the folder watcher saw.
-    fn gallery_changes(&mut self, ch: specular_thumbs::watch::Changes) {
+    /// Changes the folder watcher saw. Returns whether the visible listing actually changed
+    /// (ignored hidden/non-image/unlisted file churn does not resort or redraw).
+    fn gallery_changes(&mut self, ch: specular_thumbs::watch::Changes) -> bool {
         let Some(dir) = self.gallery.dir.clone() else {
-            return;
+            return false;
         };
         if ch.rescan || self.gallery.depth > 0 {
             self.gallery_relist(dir);
-            return;
+            return true;
         }
         let classify = self.gallery_classifier();
         let mut gone = Vec::new();
@@ -3169,12 +3186,17 @@ impl App {
             if p.parent() != Some(dir.as_path()) {
                 continue;
             }
+            let known =
+                self.gallery.by_path.contains_key(p.as_path()) || self.entries.contains(&p);
             match entry_for(&p, &classify) {
                 Some(e) => {
                     if e.kind == EntryKind::Other && !self.gallery.show_other
                         || e.kind == EntryKind::Archive && !self.gallery.show_archives
                         || e.hidden && !self.gallery.show_hidden
                     {
+                        if known {
+                            gone.push(p);
+                        }
                         continue;
                     }
                     if let Some(engine) = &self.gallery.engine {
@@ -3202,8 +3224,15 @@ impl App {
                     }
                     add.push(e);
                 }
-                None => gone.push(p),
+                None => {
+                    if known {
+                        gone.push(p);
+                    }
+                }
             }
+        }
+        if add.is_empty() && gone.is_empty() {
+            return false;
         }
         debug!(target: UI, "gallery: {} changed, {} gone", add.len(), gone.len());
         if !add.is_empty() {
@@ -3212,6 +3241,7 @@ impl App {
         }
         self.gallery_removed(&gone);
         self.gallery.resort();
+        true
     }
 
     /// Files that left the folder (trash, move, watcher): out of the gallery and the viewer.
