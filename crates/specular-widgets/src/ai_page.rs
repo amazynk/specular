@@ -1,32 +1,21 @@
 //! Settings → Local AI (DESIGN.md "Local AI pack"): the pack's page from what the
 //! application knows about it ([`AiPage`]).
 //!
-//! - "Local AI pack" (`ai.pack`): a state line, and under it one row per feature this build
-//!   offers (what it does, download size and model licence) with Download, Cancel or
-//!   Remove; "Remove pack" with a confirm step once anything is installed. With nothing
-//!   offered (the built-in manifest is empty until the models are chosen) the page says "No
-//!   models available in this build".
-//! - Per feature this build offers (or has installed): its switch (`ai.search` …
-//!   `ai.people`; switching on installs it) and, when it comes in more than one size, its
-//!   "Model size" (`ai.search_size` …): Recommended (labelled with the size it means here,
-//!   "Default (Standard)") or one of the sizes the feature comes in by name, the
-//!   recommendation's line ("Default for your <GPU>: Standard"), and under it a row per
-//!   size saying what is on disk (in use, the one in use until a switch has indexed,
-//!   downloaded but not in use, downloading, failed, or the chosen size not downloaded;
-//!   never inferred from the setting), its download and memory, and why it may not run here
-//!   ("Needs 6 GB of memory, more than the 4 GB Specular allows for AI on this computer": shown, never hidden). Every
-//!   size not in use has a button (Switch when downloaded, else "Use this size") that sets
-//!   the size setting, and a named size gets "Back to default"; then a row per licence
-//!   (a button opens its page). Only a size that needs the GPU mentions it; where a model
-//!   runs is the feature row's "Runs on" line. A size change that downloads and re-indexes,
-//!   choosing a size that may not run here, or a recommendation that moved (only while the
-//!   setting is Recommended) asks first there: Switch (or "Use anyway"), or keep the size.
-//! - Each size names its model ("SigLIP 2 B/16") and says what it reads (languages), a hint
-//!   ("Faster, for slower graphics cards"), its training data and whether the publisher
-//!   states the data's terms, and the host it downloads from: the model manager (the size
-//!   setting is the model choice). Models still
-//!   coming are listed with the same facts and no button; a feature with only coming
-//!   models shows "Coming in a later version" and no switch.
+//! - "Local AI pack" (`ai.pack`): a state line, a single accented "Network is off" banner with
+//!   an "Open Privacy…" button (`privacy:open`) whenever the network is off in Settings › Privacy
+//!   and at least one feature needs it, and one compact row per feature this build offers (what
+//!   it does, download size and model licence — without raw internal filenames) with Download
+//!   (or Open Privacy… when network is off), Cancel, or Remove; "Remove pack" with a confirm
+//!   step once anything is installed. With nothing offered the page says "No models available
+//!   in this build".
+//! - Per installed (or downloading/failed) feature (hidden for uninstalled features so the page
+//!   stays scannable): its switch (`ai.search` … `ai.upscale`) and, when it comes in more than
+//!   one model/size, its "Model" setting (`ai.search_size` …): Default (labelled with the model
+//!   it means here) or a named model, its recommendation line, a row per model/add-on saying
+//!   what is on disk (in use, downloaded, downloading, failed, or not downloaded; never inferred
+//!   from the setting), its download size, memory requirement, training data/host facts, and
+//!   licence links. A model change that downloads and re-indexes, choosing one that may not fit
+//!   this machine, or a moved recommendation asks first inline.
 //! - Under People: grouping faces into people, off until turned on for this library; the
 //!   people found, each with Forget; and "Delete all face data" (asked first).
 //!

@@ -123,9 +123,10 @@ stays simple if photos are all you open.
 | **Maps** | GeoTIFF, shapefiles, GeoPackage, KML, GPX, elevation models and nautical charts, placed on the Earth, with coordinates in many systems. |
 
 **Local AI** is optional and runs on your computer: search by description ("dog on a beach"),
-text in images, culling assistance, people, AI upscaling and compression repair in Convert and
-Export, and subject, sky and object masks, denoise, object removal and depth effects in Develop.
-Models download only when you ask, and no photo, face or text they find leaves the computer.
+text in images, culling assistance, people, AI upscaling and compression repair in the viewer,
+Convert and Export, and subject, sky and object masks, denoise, object removal and depth effects
+in Develop. Models download only when you ask, and no photo, face or text they find leaves the
+computer.
 
 ## Formats
 

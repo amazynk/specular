@@ -1741,10 +1741,13 @@ Optional download, off by default; nothing ever leaves the machine.
 
 | Feature | Model class | Notes |
 |---|---|---|
-| Text-to-image search, similar images, auto-tags, tier-3 matching | SigLIP 2 B/16-256 by default (B/32-256 faster; PE-Core-S16-384 English only, coming) | One 768-d f16 vector (1.5 KB) per image; 100k images ≈ 150 MB, searched exactly on the GPU. Queries in any of SigLIP 2's languages. Tags are a localised vocabulary matched zero-shot. |
-| Text in images | PP-OCRv6 small (detection + recognition), per-script recognisers as add-ons, Tesseract LSTM for Hebrew (coming) | Makes screenshots, receipts and scans searchable |
-| Culling scores | Sharpness, eyes open (MediaPipe Face Landmarker, coming), eye focus, expression | Feeds the best-pick ranking |
-| People | BlazeFace detection + SFace (or AuraFace) embedding, clustered (coming) | Grouping faces into people is **opt-in per library**; "Delete all face data" asks first, names what goes and says the photos stay; deletable per person; never synced |
+| Text-to-image search, similar images, auto-tags, tier-3 matching | SigLIP 2 B/16-256 by default (B/32-256 faster; PE-Core-S16-384 English only) | One 768-d f16 vector (1.5 KB) per image; 100k images ≈ 150 MB, searched exactly on the GPU. Queries in any of SigLIP 2's languages. Tags are a localised vocabulary matched zero-shot. |
+| Text in images | PP-OCRv6 small / tiny (detection + recognition), per-script recognisers and Tesseract LSTM for Hebrew as add-ons | Makes screenshots, receipts and scans searchable |
+| Culling scores | Sharpness, eyes open (MediaPipe Face Landmarker), eye focus, expression | Feeds the best-pick ranking |
+| People | BlazeFace detection + SFace (or AuraFace) embedding, clustered | Grouping faces into people is **opt-in per library**; "Delete all face data" asks first, names what goes and says the photos stay; deletable per person; never synced |
+| Speech to text | Whisper base, small, or large-v3 turbo | Generates video subtitles on demand from the player's subtitle menu |
+| AI masks, denoise, remove, depth | EfficientSAM Ti/S + IS-Net / UperNet add-ons; FFDNet; Big-LaMa; Depth Anything V2 Small | On-demand Develop tools (never indexed into the Library catalogue) |
+| AI upscale | 4× Nomos WebPhoto (RealPLKSR, default), Real-ESRGAN General v3, 4× BHI DAT-2, plus Real-ESRGAN x4plus / Anime v3, 2× Text2HD and 1× DeJPG add-ons | On-demand live viewer **Upscale image…** (with region preview, auto-zoom and Split compare) plus Convert and Develop Export |
 
 - **Runtime:** our own `specular-infer` (wgpu op set, CPU reference and fallback); choosing between
   them is a `PathSelector` path (§12.3.1). Runs on an NPU when one is reachable.
@@ -1865,9 +1868,10 @@ Specular has no plugins (§1), so it integrates outward instead.
     - Flatpak packaging with matching portal permissions.
 - **Portable mode:** settings and caches next to the executable when a `portable` marker file exists.
 - **Window options:** always on top, frameless "zen" window.
-- **No-network mode** (Settings → Advanced, also a managed-deployment policy): no socket leaves the
+- **No-network mode** (Settings → Privacy, on by default, also a managed-deployment policy): no socket leaves the
   machine. Remote locations, PACS nodes, map tiles, HiPS, font and model downloads are off and say so
-  where they would appear. The first run never needs the network in any mode (§1, principle 10).
+  where they would appear (Settings → Local AI shows a top banner with "Open Privacy…"). The first run
+  never needs the network in any mode (§1, principle 10).
 - **Updates:** Specular sends no telemetry (§1). If an update check exists, it only fetches the public
   release list (no identifiers, no usage data), it can be switched off, and it is off in no-network
   mode and in managed deployments by default.
@@ -1932,7 +1936,8 @@ Sections (Stage 1 ships the first six; others appear as their features land):
 | Performance | Where images are processed (Automatic, Prefer GPU, CPU only) with the "How Specular runs on this computer" panel (§12.3.1), RAM and VRAM cache budgets, prefetch depth, decoder threads (auto or fixed), GPU adapter choice, persistent display cache size and location, per-path overrides (auto/on/off), frame-time HUD |
 | Accessibility | Reduce motion, increase contrast, UI text size and scale (boxes that hold text grow with it, the info panel widens, a settings row puts its control under the text when they don't fit side by side, and a shortened label keeps its full accessible name; in the gallery the captions, group headers, filter bar and quick look caption grow while thumbnails keep their size), an **interface zoom** from 75% to 300% independent of the OS scale, focus ring always visible, screen-reader verbosity, **announce the value under the cursor** (pixel value, HU, temperature or coordinates, read out after the pointer or keyboard cursor rests), colour-vision simulation (§6.2) |
 | Keys | The key binding configurator (below) |
-| Advanced | Portable mode, **no-network mode**, update check, log level, developer mode (which also shows the switches for R&D features such as received media cleanup, §10), renderer info and fallback backend, hardware report (the `--hw-report` data in a dialog, with Copy; it is never sent anywhere, the user copies it), local audit log (§7.4), reset everything |
+| Privacy | **No network** (on by default; blocks all remote connections until turned off) and optional yt-dlp integration |
+| Advanced | Portable mode, update check, log level, developer mode (which also shows the switches for R&D features such as received media cleanup, §10), renderer info and fallback backend, hardware report (the `--hw-report` data in a dialog, with Copy; it is never sent anywhere, the user copies it), local audit log (§7.4), reset everything |
 
 ### Languages and localisation (from day one)
 

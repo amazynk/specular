@@ -1,9 +1,12 @@
-//! Local AI upscaling and compression repair for Batch Convert and Develop Export.
+//! Local AI upscaling and compression repair for live viewer upscaling (`upscale_view.rs`),
+//! Batch Convert, and Develop Export.
 //!
-//! Wraps [`specular_ai::upscale::Upscaler`] as a [`specular_convert::PixelUpscaler`] sharing
-//! the app's GPU context (checked against the CPU via [`specular_ai::upscale::choose_gpu`])
-//! and serialising network runs behind a mutex so a multi-threaded convert batch never
-//! duplicates weights or exceeds GPU VRAM while decoding and encoding stay parallel.
+//! Wraps [`specular_ai::upscale::Upscaler`] as a [`specular_convert::PixelUpscaler`] and
+//! one-off [`upscale_once`] runner on a dedicated cached compute `wgpu::Device` (verified
+//! against the CPU once via [`specular_ai::upscale::choose_gpu`], isolated from the window's
+//! swapchain device so heavy tiles never stall `Surface::configure`). Viewer sessions also
+//! reuse the loaded `Upscaler` across repeated crops/views and release it on close, while
+//! [`plan_info`] reads only safetensors headers to estimate tile counts without loading weights.
 //!
 //! Model curation and clean-room architecture wiring follow Sebastian Solano's RePixel
 //! (<https://github.com/juansebsol/re-pixel>, MIT OR Apache-2.0).

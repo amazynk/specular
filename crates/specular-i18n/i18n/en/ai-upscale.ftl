@@ -43,8 +43,8 @@ upscale-progress-eta = Upscaling with { $model }… { $done } / { $total } · ab
 upscale-large-scaled = Large image: { $sw } × { $sh } → { $w } × { $h }. Zoom in to upscale a smaller area.
 upscale-large-same = Large image: { $w } × { $h }. Zoom in to upscale a smaller area.
 upscale-preview-center = { $tiles ->
-    [one] Preview center (1 tile)
-   *[other] Preview center ({ $tiles } tiles)
+    [one] Preview centre (1 tile)
+   *[other] Preview centre ({ $tiles } tiles)
 }
 upscale-upscale-view = { $tiles ->
     [one] Upscale view (1 tile)

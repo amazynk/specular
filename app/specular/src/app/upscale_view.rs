@@ -1,8 +1,11 @@
 //! One-off live viewer AI upscale (`Action::Upscale`): enlarges or repairs the currently open
-//! image once on demand with an installed Local AI upscale model, showing the result live over
-//! the viewer with Model switcher, Before / After toggle, draggable Split comparison, and
-//! Save copy…. Never runs automatically while browsing; closes and frees its texture and buffer
-//! on Done, Escape, or leaving the image.
+//! image once on demand with an installed Local AI upscale model. Small images (`<= 16` tiles)
+//! start immediately; larger photos open a scope bar offering a fast 2×2-tile **Preview centre**,
+//! live **Upscale view** as you pan/zoom, or **Full image**. Shows steady-state tile ETA while
+//! running, automatically turns on the draggable **Split** comparison and smoothly zooms onto
+//! the upscaled detail on completion, supports **Before / After**, Model switching, and atomic
+//! **Save copy…**, and closes/restores the prior view while freeing GPU & RAM buffers on Done,
+//! Escape, or leaving the image. Never runs automatically while browsing.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -438,6 +441,27 @@ pub(super) fn draw(
         dl.pop_clip();
     }
 
+    // Draw the split divider and handle underneath the floating toolbar card so the line never
+    // cuts across the toolbar text, while the Original / Upscaled chips sit right below the bar.
+    let mut split_line = None;
+    if show_split {
+        dl.push_clip(area);
+        dl.line((mid, area.y), (mid, area.bottom()), 2.0, pal.text);
+        let grip = Rect::new(
+            mid - 7.0 * g,
+            area.center().1 - 18.0 * g,
+            14.0 * g,
+            36.0 * g,
+        );
+        dl.rect_border(grip, 7.0 * g, pal.surface_raised, pal.text, 1.5);
+        for dy in [-6.0, 0.0, 6.0] {
+            let y = area.center().1 + dy * g;
+            dl.line((mid - 3.0 * g, y), (mid + 3.0 * g, y), 1.0, pal.text_muted);
+        }
+        dl.pop_clip();
+        split_line = Some((mid, split_bounds));
+    }
+
     let focus = v.focus.and_then(|i| v.focusables().get(i).copied());
     let hits = v.focusables();
     let buttons: Vec<Button> = hits
@@ -467,21 +491,8 @@ pub(super) fn draw(
     );
 
     let chip_top = (bar_rect.bottom() + 8.0 * g).min(area.bottom() - 32.0 * g);
-    let mut split_line = None;
     if show_split {
         dl.push_clip(area);
-        dl.line((mid, area.y), (mid, area.bottom()), 2.0, pal.text);
-        let grip = Rect::new(
-            mid - 7.0 * g,
-            area.center().1 - 18.0 * g,
-            14.0 * g,
-            36.0 * g,
-        );
-        dl.rect_border(grip, 7.0 * g, pal.surface_raised, pal.text, 1.5);
-        for dy in [-6.0, 0.0, 6.0] {
-            let y = area.center().1 + dy * g;
-            dl.line((mid - 3.0 * g, y), (mid + 3.0 * g, y), 1.0, pal.text_muted);
-        }
         let (bx, ax) = if rtl {
             (mid + 8.0 * g, mid - 8.0 * g)
         } else {
@@ -490,7 +501,6 @@ pub(super) fn draw(
         chip(dl, text, pal, &t!("upscale-original"), (bx, chip_top), ts, !rtl);
         chip(dl, text, pal, &t!("upscale-upscaled"), (ax, chip_top), ts, rtl);
         dl.pop_clip();
-        split_line = Some((mid, split_bounds));
     } else if v.ready && v.before {
         let start_x = if rtl {
             area.right() - 12.0 * g

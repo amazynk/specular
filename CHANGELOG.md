@@ -8,8 +8,35 @@ All notable changes to Specular are listed here. The format follows
 
 ### Added
 
+- **Live AI upscale in the viewer.** Choose **Upscale image…** from the command palette or
+  the File menu to enlarge or repair the open photo once on demand, with a live tile ETA,
+  automatic zoom and draggable **Split** comparison, **Before / After** toggle, model
+  switcher, and **Save copy…**. Large photos open immediately with fast **Preview centre**
+  (4 tiles) and live **Upscale view** options alongside **Full image**.
 - **AI upscale in the manual.** The Local AI page lists its models and add-ons, Convert has
   the steps to turn it on, and Develop's Export names the row.
+
+### Changed
+
+- **Faster GPU AI upscaling without window stalls.** AI upscaling now runs on its own
+  dedicated GPU device (so resizing the window never stalls surface reconfiguration), caches
+  the verified device and active session model, and uses an unrolled 8×8 tiled GEMM,
+  2D spatial-halo 17×17 convolution, and 3-pass parallel GroupNorm (~3.6× faster RealPLKSR
+  tiles on Apple M3 Max).
+- **Clearer Settings › Local AI page.** While **No network** is on in Settings › Privacy,
+  Local AI now shows a single accented banner with **Open Privacy…** instead of silent
+  Download buttons, keeps uninstalled rows compact without raw model filenames or below-the-fold
+  detail panels, draws toasts above open modals, and refreshes immediately when toggling
+  **No network**.
+
+### Fixed
+
+- **Idle CPU usage on Linux and macOS.** Fixed scrollbar redraw loops on overflowing modals,
+  scoped Settings pollers to active work, probed occluded swapchain acquires before laying out
+  frames, and ignored hidden-file watch churn when hidden files are off.
+- **Installing on-demand Local AI features with a library open.** AI upscale, AI masks,
+  Speech to text, AI denoise, AI remove and Depth no longer fail to install when a Library
+  catalogue database exists.
 
 ## [0.1.6] - 2026-12-11
 

@@ -13,17 +13,22 @@
 //! - All parameters sit in one uniform buffer, 256 bytes per dispatch; bind groups are
 //!   built once (image preprocessing rebuilds its own per run, the image size can change).
 //! - A run is one compute pass per submission, in submissions of at most [`SUBMIT_MS`]
-//!   estimated GPU time (`split.rs`), then one readback of every output.
+//!   estimated GPU time (`split.rs`), pipelined with at most two submissions in flight at once
+//!   so long graphs saturate the GPU without stalling window surface reconfiguration, followed
+//!   by one readback of every output.
 //!
-//! Matrix products and convolutions share one tiled GEMM (64×64 tiles, 4×4 outputs per
-//! thread, f32 accumulation) specialised by injected load/store functions: strided (batched
-//! matmul, 1×1 convolution, both attention products) or implicit im2col (other
-//! convolutions). When an operand's contiguous index and other strides are multiples of 4
-//! it is bound as `array<vec4>` and gemm_wide.wgsl loads it a vec4 at a time (1.2-1.7×
-//! faster on a Radeon 860M); otherwise gemm.wgsl. Depthwise convolution has a direct
-//! kernel. Row reductions (layer norm, softmax, l2 norm) reduce within subgroups first when
-//! the device has `SUBGROUP`, through `subgroup_id`/`num_subgroups`, so nothing depends on
-//! how the device groups invocations into subgroups or how large they are.
+//! Matrix products and convolutions use tiled f32-accumulating GEMM kernels specialised by
+//! injected load/store functions (strided batched matmul / 1×1 convolution / attention, or
+//! implicit im2col with compile-time square kernel constants and power-of-two width shifts):
+//! `gemm_8x8.wgsl` (unrolled 8×8 / 4×8 named-register blocking with `array<vec4<f32>>` `Bs`
+//! for `N >= 128` `B_VEC && B_NMAJOR` layers), `gemm_wide.wgsl` (vec4-loaded 4×4 tiles with
+//! tight `TM` 16/32/64 for smaller outputs), and `gemm.wgsl` as the general fallback.
+//! Small-channel large-kernel convolutions (such as RealPLKSR's 16→16 17×17 partial large
+//! kernel) run through `conv_halo.wgsl`, caching each channel's spatial halo once in workgroup
+//! memory; depthwise and few-output convolutions use `conv_direct.wgsl`. Row reductions
+//! (layer norm, softmax, l2 norm) reduce within subgroups first when the device has `SUBGROUP`,
+//! and large GroupNorm rows (`d >= 8192`) split into 3-pass parallel Chan's variance
+//! (`group_norm_reduce` / `group_norm_combine` / `group_norm_apply`).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
