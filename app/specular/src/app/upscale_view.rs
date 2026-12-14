@@ -18,6 +18,7 @@ use specular_gfx::winit::event_loop::ActiveEventLoop;
 use specular_gfx::{Align, DrawList, Gpu, Icon, Rect, TexId, Text, TextStyle, UiRenderer, wgpu};
 use specular_i18n::{I18n, t};
 use specular_input::{Action, Group, Key, KeyCombo, NamedKey};
+use specular_render::ZoomMode;
 use specular_theme::{Palette, metrics};
 use specular_widgets::{PaletteItem, accesskit};
 
@@ -30,8 +31,8 @@ const A11Y_BASE: u64 = 0x7700_0000_0000_0000;
 /// Logical-px half-width of the grab zone around the split divider line.
 const SPLIT_GRAB: f32 = 14.0;
 /// Images requiring more tiles than this open with a fast region-preview choice instead of
-/// immediately launching a multi-minute full-image run.
-const AUTO_RUN_MAX_TILES: usize = 64;
+/// immediately launching a multi-second full-image run.
+const AUTO_RUN_MAX_TILES: usize = 16;
 
 /// Integer pixel rectangle inside the upright full-resolution source image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +89,7 @@ struct RegionChoice {
 }
 
 /// Picks either the user's zoomed viewport (when `< 85%` of the image area is visible and it
-/// uses fewer tiles than the whole photo) or a centered `4×4`-tile preview patch.
+/// uses fewer tiles than the whole photo) or a fast centered `2×2`-tile preview patch.
 fn choose_region(
     vis: (f32, f32, f32, f32),
     disp: (f32, f32),
@@ -121,7 +122,7 @@ fn choose_region(
             is_view: true,
         });
     }
-    let side = plan.tile_stride.saturating_mul(4).clamp(512, 1792);
+    let side = plan.tile_stride.saturating_mul(2).clamp(256, 896);
     let cw = fw.min(side);
     let ch = fh.min(side);
     let center = Region {
@@ -136,6 +137,29 @@ fn choose_region(
         tiles: center_tiles,
         is_view: false,
     })
+}
+
+/// Computes the target display scale (physical screen px per original image px) so an
+/// upscaled result is actually visible at native/enlarged detail instead of staying squished
+/// into Fit zoom. Never zooms out past `current_scale`.
+fn preview_target_scale(
+    current_scale: f32,
+    vp: (f32, f32),
+    region_disp: (f32, f32),
+    up_scale: f32,
+    is_crop: bool,
+) -> f32 {
+    if up_scale <= 1.0 {
+        return current_scale.max(1.0);
+    }
+    let fit = (vp.0 * 0.82 / region_disp.0.max(1.0))
+        .min(vp.1 * 0.82 / region_disp.1.max(1.0));
+    let wanted = if is_crop {
+        fit.min(up_scale)
+    } else {
+        fit.max(2.0_f32.min(up_scale)).min(up_scale)
+    };
+    wanted.max(current_scale)
 }
 
 fn regions_similar(a: Region, b: Region) -> bool {
@@ -612,6 +636,14 @@ struct Running {
     first_tile: Option<(Instant, usize)>,
 }
 
+/// Viewer zoom/pan captured before auto-zooming onto an upscaled result so closing restores it.
+#[derive(Clone, Copy, Debug)]
+struct SavedView {
+    mode: ZoomMode,
+    scale: f32,
+    center: (f32, f32),
+}
+
 /// Active viewer upscale session.
 pub(super) struct Session {
     image_id: ImageId,
@@ -634,6 +666,9 @@ pub(super) struct Session {
     split: bool,
     split_at: f32,
     split_drag: bool,
+    first_result_shown: bool,
+    saved_view: SavedView,
+    auto_zoomed: bool,
     saving: bool,
     focus: Option<usize>,
     drawn: Drawn,
@@ -969,6 +1004,12 @@ impl App {
             .as_ref()
             .is_none_or(|p| p.total_tiles <= AUTO_RUN_MAX_TILES);
 
+        let saved_view = SavedView {
+            mode: self.view.mode,
+            scale: self.view.target_scale(),
+            center: self.view.center(),
+        };
+
         // Keep viewer tools mutually exclusive.
         self.sheets_close();
         self.upscale.open = Some(Session {
@@ -990,6 +1031,9 @@ impl App {
             split: false,
             split_at: 0.5,
             split_drag: false,
+            first_result_shown: false,
+            saved_view,
+            auto_zoomed: false,
             saving: false,
             focus: None,
             drawn: Drawn::default(),
@@ -1014,11 +1058,24 @@ impl App {
 
     /// Closes the live upscale preview, cancelling any active run and freeing GPU & RAM buffers.
     pub(super) fn upscale_close(&mut self) {
-        if let Some(o) = self.upscale.open.take()
-            && let Some(run) = o.running
-        {
-            run.cancel.cancel();
+        if let Some(o) = self.upscale.open.take() {
+            if let Some(run) = o.running {
+                run.cancel.cancel();
+            }
+            if o.auto_zoomed && self.current_id() == Some(o.image_id) {
+                match o.saved_view.mode {
+                    ZoomMode::Fit => self.view.zoom_fit(),
+                    ZoomMode::Fill => self.view.zoom_fill(),
+                    ZoomMode::FitWidth => self.view.zoom_fit_side(true, false),
+                    ZoomMode::FitHeight => self.view.zoom_fit_side(false, false),
+                    ZoomMode::Free => {
+                        self.view.zoom_to(o.saved_view.scale, None);
+                        self.view.center_on(o.saved_view.center, true);
+                    }
+                }
+            }
         }
+        ai_upscale::release_cached();
         if let Some(t) = self.upscale.tex.take() {
             self.upscale.retired.push(t.id);
         }
@@ -1225,6 +1282,8 @@ impl App {
                         Ok(Some(out)) => {
                             let (full_w, full_h) =
                                 o.source.as_ref().map_or(o.full_dims, |s| (s.w, s.h));
+                            let is_crop = !region.is_full(full_w, full_h);
+                            let up_scale = (out.width as f32 / region.w.max(1) as f32).max(1.0);
                             o.result = Some(UpscaledImage {
                                 region,
                                 full_w,
@@ -1240,6 +1299,36 @@ impl App {
                             o.error = None;
                             o.before = false;
                             o.focus = None;
+                            if !o.first_result_shown {
+                                o.split = true;
+                                o.first_result_shown = true;
+                            }
+                            let (dw, dh) = self.view.display_size();
+                            let vp = self.view.viewport;
+                            let region_disp = (
+                                region.w as f32 / full_w.max(1) as f32 * dw,
+                                region.h as f32 / full_h.max(1) as f32 * dh,
+                            );
+                            let target = preview_target_scale(
+                                self.view.target_scale(),
+                                (vp.w, vp.h),
+                                region_disp,
+                                up_scale,
+                                is_crop,
+                            );
+                            if target > self.view.target_scale() + 0.05 {
+                                o.auto_zoomed = true;
+                                self.view.zoom_to(target, None);
+                                if is_crop {
+                                    let cx = (region.x as f32 + region.w as f32 * 0.5)
+                                        / full_w.max(1) as f32
+                                        * dw;
+                                    let cy = (region.y as f32 + region.h as f32 * 0.5)
+                                        / full_h.max(1) as f32
+                                        * dh;
+                                    self.view.center_on((cx, cy), true);
+                                }
+                            }
                             announce = self.upscale_view().map(|v| v.status);
                         }
                         Ok(None) => {
@@ -1862,15 +1951,15 @@ mod tests {
             out_w: 7728 * 4,
             out_h: 4347 * 4,
         };
-        // At Fit (entire image visible): offers centered 768×768 (16-tile) preview patch.
+        // At Fit (entire image visible): offers fast centered 384×384 (4-tile) preview patch.
         let fit = choose_region((0.0, 0.0, 7728.0, 4347.0), (7728.0, 4347.0), (7728, 4347), &plan)
             .expect("center choice");
         assert!(!fit.is_view);
-        assert_eq!(fit.tiles, 16);
-        assert_eq!(fit.region.w, 768);
-        assert_eq!(fit.region.h, 768);
-        assert_eq!(fit.region.x, (7728 - 768) / 2);
-        assert_eq!(fit.region.y, (4347 - 768) / 2);
+        assert_eq!(fit.tiles, 4);
+        assert_eq!(fit.region.w, 384);
+        assert_eq!(fit.region.h, 384);
+        assert_eq!(fit.region.x, (7728 - 384) / 2);
+        assert_eq!(fit.region.y, (4347 - 384) / 2);
 
         // Zoomed into a 700×500 detail window: offers Upscale view on that exact crop.
         let zoom = choose_region(
@@ -1891,6 +1980,25 @@ mod tests {
             }
         );
         assert_eq!(zoom.tiles, plan.tiles_for(700, 500));
+    }
+
+    #[test]
+    fn preview_target_scale_zooms_to_visible_detail() {
+        // Small 320×180 photo at 100% (1.0) upscaled 4× enlarges cleanly to full 4× (1280×720).
+        let s = preview_target_scale(1.0, (2800.0, 1800.0), (320.0, 180.0), 4.0, false);
+        assert!((s - 4.0).abs() < 1e-4);
+
+        // 384×384 center crop of a 34 MP photo viewed at Fit (0.2) zooms to ~3.84× (~1:1 upscaled).
+        let s = preview_target_scale(0.2, (2800.0, 1800.0), (384.0, 384.0), 4.0, true);
+        assert!(s > 3.5 && s <= 4.0);
+
+        // Already zoomed tightly at 5.0×: never zooms out.
+        let s = preview_target_scale(5.0, (2800.0, 1800.0), (384.0, 384.0), 4.0, true);
+        assert!((s - 5.0).abs() < 1e-4);
+
+        // 1× compression repair at Fit (0.2) zooms to 100% (1.0) so artifacts are visible.
+        let s = preview_target_scale(0.2, (2800.0, 1800.0), (4000.0, 3000.0), 1.0, false);
+        assert!((s - 1.0).abs() < 1e-4);
     }
 
     #[test]

@@ -25,25 +25,35 @@ use specular_infer::upscale::Arch;
 /// installed (`0.0` = weak denoise, `1.0` = strong denoise).
 const DEFAULT_DENOISE: f32 = 0.5;
 
+struct DedicatedGpu {
+    ctx: Context,
+    verified_ok: bool,
+}
+
 /// Dedicated compute GPU context for heavy AI upscaling, isolated from the window's surface
-/// `wgpu::Device` so multi-second compute tiles never block `Surface::configure` or UI frames
-/// (and compiled WGSL pipelines stay warm across runs).
-fn dedicated_context(fallback: Option<(wgpu::Device, wgpu::Queue)>) -> Option<Context> {
+/// `wgpu::Device` so multi-second compute tiles never block `Surface::configure` or UI frames,
+/// keeping compiled WGSL pipelines and the `choose_gpu` verification result warm across runs.
+fn dedicated_verified_context(fallback: Option<(wgpu::Device, wgpu::Queue)>) -> Option<Context> {
     // Respect callers that explicitly requested CPU-only / headless operation.
     fallback.as_ref()?;
-    static DEDICATED: OnceLock<Mutex<Option<Context>>> = OnceLock::new();
+    static DEDICATED: OnceLock<Mutex<Option<DedicatedGpu>>> = OnceLock::new();
     let slot = DEDICATED.get_or_init(|| Mutex::new(None));
     let mut guard = slot.lock();
-    if let Some(ctx) = guard.as_ref()
-        && !ctx.is_lost()
+    if let Some(d) = guard.as_ref()
+        && !d.ctx.is_lost()
     {
-        return Some(ctx.clone());
+        return d.verified_ok.then(|| d.ctx.clone());
     }
+    let selector = specular_core::paths::selector();
     match specular_gfx::Gpu::new() {
         Ok(gpu) => {
             let ctx = Context::new(&gpu.device, &gpu.queue);
-            *guard = Some(ctx.clone());
-            Some(ctx)
+            let verified_ok = aiu::choose_gpu(Some(&ctx), selector).is_some();
+            *guard = Some(DedicatedGpu {
+                ctx: ctx.clone(),
+                verified_ok,
+            });
+            verified_ok.then_some(ctx)
         }
         Err(e) => {
             specular_log::warn!(
@@ -52,7 +62,8 @@ fn dedicated_context(fallback: Option<(wgpu::Device, wgpu::Queue)>) -> Option<Co
             );
             drop(guard);
             let mut session = super::device::Session::new(fallback);
-            session.context().cloned()
+            let ctx = session.context().cloned();
+            aiu::choose_gpu(ctx.as_ref(), selector).cloned()
         }
     }
 }
@@ -126,8 +137,22 @@ pub(crate) fn model_options() -> Vec<(String, String)> {
 
 struct LoadedUpscaler {
     net: Upscaler,
+    model_id: String,
     model_name: String,
     min_memory_mb: u64,
+    ctx: Option<Context>,
+}
+
+fn cached_viewer_slot() -> &'static Mutex<Option<LoadedUpscaler>> {
+    static CACHED: OnceLock<Mutex<Option<LoadedUpscaler>>> = OnceLock::new();
+    CACHED.get_or_init(|| Mutex::new(None))
+}
+
+/// Drops any cached viewer `Upscaler` (freeing weight and scratch buffers on close).
+pub(crate) fn release_cached() {
+    if let Some(mut guard) = cached_viewer_slot().try_lock() {
+        *guard = None;
+    }
 }
 
 fn load_upscaler(
@@ -142,12 +167,12 @@ fn load_upscaler(
     let Some(model) = aiu::find(&manifest, store.root(), &store.installed(), prefer) else {
         return Err(t!("convert-ai-upscale-missing"));
     };
+    let model_id = model.id.clone();
     let model_name = model.name.clone();
     let min_memory_mb = manifest
         .model(&model.id)
         .map_or(512, |m| u64::from(m.runtime.min_memory_mb));
-    let dedicated = dedicated_context(gpu);
-    let ctx = aiu::choose_gpu(dedicated.as_ref(), specular_core::paths::selector()).cloned();
+    let ctx = dedicated_verified_context(gpu);
     let net = Upscaler::new(model, DEFAULT_DENOISE, ctx.as_ref(), threads.clamp(1, 8))
         .map_err(|e| e.to_string())?;
     let scale = net.scale() as u32;
@@ -160,8 +185,10 @@ fn load_upscaler(
     );
     Ok(LoadedUpscaler {
         net,
+        model_id,
         model_name,
         min_memory_mb,
+        ctx,
     })
 }
 
@@ -184,7 +211,9 @@ pub(crate) fn make_upscaler(
 }
 
 /// Runs one installed Local AI upscale model on an RGBA8 image off the UI thread,
-/// reporting tile progress `(done, total)` via `on_tile`. Returns `Ok(None)` when cancelled.
+/// reporting tile progress `(done, total)` via `on_tile`. Reuses the cached loaded model
+/// within an active viewer session so repeated previews/views skip safetensors and GPU setup.
+/// Returns `Ok(None)` when cancelled.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upscale_once(
     prefer: Option<&str>,
@@ -199,18 +228,35 @@ pub(crate) fn upscale_once(
     if cancel.is_cancelled() {
         return Ok(None);
     }
-    let LoadedUpscaler {
-        mut net,
-        model_name,
-        min_memory_mb,
-    } = load_upscaler(prefer, gpu, threads)?;
+    let want_id = prefer.filter(|s| !s.trim().is_empty());
+    let mut cache = cached_viewer_slot().lock();
+    let reuse = cache.as_ref().is_some_and(|c| {
+        let id_ok = want_id.is_none_or(|id| id == c.model_id);
+        let ctx_ok = c.ctx.as_ref().is_none_or(|ctx| !ctx.is_lost());
+        let gpu_ok = gpu.is_some() == c.ctx.is_some() || !c.net.on_gpu();
+        id_ok && ctx_ok && gpu_ok
+    });
+    if !reuse {
+        *cache = None;
+        let loaded = load_upscaler(prefer, gpu, threads)?;
+        *cache = Some(loaded);
+    }
+    let Some(loaded) = cache.as_mut() else {
+        return Ok(None);
+    };
     if cancel.is_cancelled() {
         return Ok(None);
     }
-    let need = aiu::memory_needed(min_memory_mb, net.tiling(), net.scale(), w as usize);
+    let need = aiu::memory_needed(
+        loaded.min_memory_mb,
+        loaded.net.tiling(),
+        loaded.net.scale(),
+        w as usize,
+    );
     let _hold = specular_core::budget::reserve(need).map_err(|e| e.to_string())?;
     let t0 = Instant::now();
-    let res = net
+    let res = loaded
+        .net
         .upscale_rgba8(rgba, w as usize, h as usize, &mut |done, total| {
             on_tile(done, total);
             !cancel.is_cancelled()
@@ -220,11 +266,12 @@ pub(crate) fn upscale_once(
         return Ok(None);
     };
     let elapsed = t0.elapsed();
-    let on_gpu = net.on_gpu();
+    let on_gpu = loaded.net.on_gpu();
+    let model_name = loaded.model_name.clone();
     specular_log::info!(
         target: specular_log::JOBS,
         "ai: upscale {} {}×{} → {}×{} in {:.1} s on the {}",
-        net.id(),
+        loaded.net.id(),
         w,
         h,
         ow,

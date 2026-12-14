@@ -47,6 +47,8 @@ const BINARY: &str = include_str!("../shaders/binary.wgsl");
 const COPY: &str = include_str!("../shaders/copy.wgsl");
 const GEMM: &str = include_str!("../shaders/gemm.wgsl");
 const GEMM_WIDE: &str = include_str!("../shaders/gemm_wide.wgsl");
+const GEMM_8X8: &str = include_str!("../shaders/gemm_8x8.wgsl");
+const CONV_HALO: &str = include_str!("../shaders/conv_halo.wgsl");
 const CONV_DIRECT: &str = include_str!("../shaders/conv_direct.wgsl");
 const LAYERNORM: &str = include_str!("../shaders/layernorm.wgsl");
 const L2NORM: &str = include_str!("../shaders/l2norm.wgsl");
@@ -228,37 +230,50 @@ fn gemm_order(a_kmajor: bool, b_nmajor: bool) -> String {
     format!("const A_KMAJOR: bool = {a_kmajor};\nconst B_NMAJOR: bool = {b_nmajor};\n")
 }
 
-/// gemm_wide.wgsl with its constants: `tm`-row tiles (`16`, `32`, or `64`), 4 × 4 outputs per
-/// thread, vec4 loads of A and/or B.
-fn wide_source_tm(
+/// gemm_wide.wgsl with its constants: `tm` × `16 * rn` tiles, `rm` × `rn` outputs per thread,
+/// vec4 loads of A and/or B.
+#[allow(clippy::too_many_arguments)]
+fn gemm_8x8_source(
+    f16: bool,
+    kinds: &[Bind],
+    defs: &str,
+    a_vec: bool,
+    tm: u64,
+    rm: u64,
+) -> String {
+    let defs = format!(
+        "{defs}const TM: u32 = {tm}u;\nconst RM: u32 = {rm}u;\nconst A_VEC: bool = {a_vec};\n"
+    );
+    source(f16, false, kinds, false, &defs, false, GEMM_8X8)
+}
+
+fn wide_source_tiled(
     f16: bool,
     kinds: &[Bind],
     defs: &str,
     a_vec: bool,
     b_vec: bool,
     tm: u64,
+    rm: u64,
 ) -> String {
     let defs = format!(
-        "{defs}const TM: u32 = {tm}u;\nconst RM: u32 = 4u;\nconst A_VEC: bool = {a_vec};\n\
+        "{defs}const TM: u32 = {tm}u;\nconst RM: u32 = {rm}u;\nconst A_VEC: bool = {a_vec};\n\
          const B_VEC: bool = {b_vec};\n"
     );
     source(f16, false, kinds, false, &defs, false, GEMM_WIDE)
 }
 
 fn wide_source(f16: bool, kinds: &[Bind], defs: &str, a_vec: bool, b_vec: bool) -> String {
-    wide_source_tm(f16, kinds, defs, a_vec, b_vec, TILE)
+    wide_source_tiled(f16, kinds, defs, a_vec, b_vec, TILE, 4)
 }
 
-/// Picks the tightest M tile (`16`, `32`, or `64`) for a GEMM with `m` output rows so small-M
-/// convolutions (like RealPLKSR's 16-channel 17×17 partial large kernel) don't waste 75% of
-/// workgroup threads on out-of-bounds rows.
-fn tile_m(m: usize) -> u64 {
+fn gemm_tile(m: usize) -> (u64, u64) {
     if m <= 16 {
-        16
+        (16, 4)
     } else if m <= 32 {
-        32
+        (32, 4)
     } else {
-        TILE
+        (TILE, 4)
     }
 }
 
@@ -312,7 +327,15 @@ const NO_LOAD_A4: &str =
 const NO_LOAD_B4: &str =
     "fn load_b4(z1: u32, z2: u32, k: u32, n: u32) -> vec4<f32> { return vec4<f32>(0.0); }\n";
 
-fn conv_defs(bias: bool, res: Option<usize>, a_vec: bool, b_vec: bool) -> String {
+fn conv_defs(
+    bias: bool,
+    res: Option<usize>,
+    a_vec: bool,
+    b_vec: bool,
+    fixed_k: Option<usize>,
+    ow_pow2: bool,
+    unit_sd: bool,
+) -> String {
     let mut s = String::from(if a_vec {
         "fn load_a4(z1: u32, z2: u32, m: u32, k: u32) -> vec4<f32> {\n\
          \x20   return ld1v(((z2 * pu(0u) + m) * pu(2u) + k) >> 2u);\n}\n"
@@ -321,33 +344,59 @@ fn conv_defs(bias: bool, res: Option<usize>, a_vec: bool, b_vec: bool) -> String
     });
     if b_vec {
         // Valid when stride_x == 1 and ow % 4 == 0: 4 consecutive output indices n..n+4 sit
-        // on the same output row oy at consecutive columns ox..ox+4, so channel/kernel/row
-        // coordinates are computed once instead of four times.
-        s.push_str(
-            "fn load_b4(z1: u32, z2: u32, k: u32, n: u32) -> vec4<f32> {\n\
-             \x20   let kk = pu(7u) * pu(8u);\n\
-             \x20   let ci = k / kk;\n\
-             \x20   let r = k % kk;\n\
-             \x20   let iy = i32((n / pu(9u)) * pu(10u) + (r / pu(8u)) * pu(14u)) - i32(pu(12u));\n\
+        // on the same output row oy at consecutive columns ox..ox+4. Specialising constant
+        // square kernels (3×3, 5×5, 7×7, 17×17) and power-of-two widths replaces 6 software
+        // 32-bit integer divisions per call with shifts and compile-time multiply-high.
+        let k_coords = match fixed_k {
+            Some(k) => format!(
+                "    let ci = k / {}u;\n    let r = k % {}u;\n    let ky = r / {k}u;\n    let kx = r % {k}u;\n",
+                k * k,
+                k * k
+            ),
+            None => String::from(
+                "    let kk = pu(7u) * pu(8u);\n    let ci = k / kk;\n    let r = k % kk;\n    let ky = r / pu(8u);\n    let kx = r % pu(8u);\n",
+            ),
+        };
+        let n_coords = if ow_pow2 {
+            "    let oy = n >> pu(19u);\n    let ox = n & (pu(9u) - 1u);\n"
+        } else {
+            "    let oy = n / pu(9u);\n    let ox = n % pu(9u);\n"
+        };
+        let (iy_expr, ix_expr) = if unit_sd {
+            (
+                "i32(oy + ky) - i32(pu(12u))",
+                "i32(ox + kx) - i32(pu(13u))",
+            )
+        } else {
+            (
+                "i32(oy * pu(10u) + ky * pu(14u)) - i32(pu(12u))",
+                "i32(ox + kx * pu(15u)) - i32(pu(13u))",
+            )
+        };
+        let _ = write!(
+            s,
+            "fn load_b4(z1: u32, z2: u32, k: u32, n: u32) -> vec4<f32> {{\n\
+             {k_coords}{n_coords}\
+             \x20   let iy = {iy_expr};\n\
              \x20   let h = i32(pu(5u));\n\
-             \x20   if (iy < 0 || iy >= h) {\n\
+             \x20   if (iy < 0 || iy >= h) {{\n\
              \x20       return vec4<f32>(0.0);\n\
-             \x20   }\n\
+             \x20   }}\n\
              \x20   let w = i32(pu(6u));\n\
-             \x20   let ix0 = i32((n % pu(9u)) + (r % pu(8u)) * pu(15u)) - i32(pu(13u));\n\
+             \x20   let ix0 = {ix_expr};\n\
              \x20   let row = ((z1 * pu(4u) + z2 * pu(16u) + ci) * pu(5u) + u32(iy)) * pu(6u);\n\
-             \x20   if (ix0 >= 0 && ix0 + 3 < w) {\n\
+             \x20   if (ix0 >= 0 && ix0 + 3 < w) {{\n\
              \x20       let base = row + u32(ix0);\n\
              \x20       return vec4<f32>(ld0(base), ld0(base + 1u), ld0(base + 2u), ld0(base + 3u));\n\
-             \x20   }\n\
+             \x20   }}\n\
              \x20   var out = vec4<f32>(0.0);\n\
-             \x20   for (var j = 0; j < 4; j++) {\n\
+             \x20   for (var j = 0; j < 4; j++) {{\n\
              \x20       let ix = ix0 + j;\n\
-             \x20       if (ix >= 0 && ix < w) {\n\
+             \x20       if (ix >= 0 && ix < w) {{\n\
              \x20           out[j] = ld0(row + u32(ix));\n\
-             \x20       }\n\
-             \x20   }\n\
-             \x20   return out;\n}\n",
+             \x20       }}\n\
+             \x20   }}\n\
+             \x20   return out;\n}}\n"
         );
     } else {
         s.push_str(NO_LOAD_B4);
@@ -860,8 +909,15 @@ impl Planner<'_> {
         Ok([x as u32, y as u32, 1])
     }
 
-    fn gemm_grid_tm(&self, m: usize, n: usize, batch: usize, tm: u64) -> Result<[u32; 3], Error> {
-        let x = (n as u64).div_ceil(TILE);
+    fn gemm_grid_tiled(
+        &self,
+        m: usize,
+        n: usize,
+        batch: usize,
+        tm: u64,
+        tn: u64,
+    ) -> Result<[u32; 3], Error> {
+        let x = (n as u64).div_ceil(tn);
         let y = (m as u64).div_ceil(tm);
         let z = batch as u64;
         if x > self.max_groups || y > self.max_groups || z > self.max_groups {
@@ -873,7 +929,7 @@ impl Planner<'_> {
     }
 
     fn gemm_grid(&self, m: usize, n: usize, batch: usize) -> Result<[u32; 3], Error> {
-        self.gemm_grid_tm(m, n, batch, TILE)
+        self.gemm_grid_tiled(m, n, batch, TILE, TILE)
     }
 
     fn push(
@@ -993,12 +1049,31 @@ impl Planner<'_> {
         let mut defs = gemm_order(a_kmajor, b_nmajor);
         defs.push_str(&strided_defs(bias.is_some(), res, (a_vec, b_vec)));
         // The wide kernel only pays off through its vec4 loads.
-        let src = if a_vec || b_vec {
-            wide_source(self.f16, &kinds, &defs, a_vec, b_vec)
+        let (src, groups) = if b_vec && b_nmajor && a_kmajor && n >= 128 {
+            let (tm, rm) = if m <= 16 {
+                (16, 4)
+            } else if m <= 32 {
+                (32, 4)
+            } else if m >= 128 {
+                (128, 8)
+            } else {
+                (64, 8)
+            };
+            (
+                gemm_8x8_source(self.f16, &kinds, &defs, a_vec, tm, rm),
+                self.gemm_grid_tiled(m, n, b1 * b2, tm, 128)?,
+            )
+        } else if a_vec || b_vec {
+            (
+                wide_source(self.f16, &kinds, &defs, a_vec, b_vec),
+                self.gemm_grid(m, n, b1 * b2)?,
+            )
         } else {
-            source(self.f16, false, &kinds, false, &defs, false, GEMM)
+            (
+                source(self.f16, false, &kinds, false, &defs, false, GEMM),
+                self.gemm_grid(m, n, b1 * b2)?,
+            )
         };
-        let groups = self.gemm_grid(m, n, b1 * b2)?;
         self.push_gemm(src, ins, dst, groups, p, m * n * k * b1 * b2);
         Ok(())
     }
@@ -1647,8 +1722,36 @@ impl Planner<'_> {
             self.push(src, ins, dst, groups, p);
             return Ok(());
         }
+        if g == 1
+            && og == 16
+            && kh == kw
+            && (7..=17).contains(&kh)
+            && cp.stride == [1, 1]
+            && cp.dilation == [1, 1]
+        {
+            let mut defs = format!("const CONV_K: u32 = {kh}u;\n");
+            defs.push_str(&store_c(
+                "(z1 * pu(18u) + z2 * pu(0u) + m) * pu(1u) + n",
+                bias.then_some("ld2(z2 * pu(0u) + m)"),
+                res,
+            ));
+            let src = source(self.f16, false, &kinds, false, &defs, false, CONV_HALO);
+            let gx = (ow as u64).div_ceil(32);
+            let gy = (oh as u64).div_ceil(16);
+            let gz = n as u64;
+            if gx <= self.max_groups && gy <= self.max_groups && gz <= self.max_groups {
+                self.push(src, ins, dst, [gx as u32, gy as u32, gz as u32], p);
+                return Ok(());
+            }
+        }
         let a_vec = (cg * kh * kw) % 4 == 0;
         let b_vec = cp.stride[1] == 1 && ow.is_multiple_of(4);
+        let ow_pow2 = ow.is_power_of_two();
+        if ow_pow2 {
+            p[19] = ow.trailing_zeros();
+        }
+        let fixed_k = (kh == kw && matches!(kh, 3 | 5 | 7 | 17)).then_some(kh);
+        let unit_sd = cp.stride == [1, 1] && cp.dilation == [1, 1];
         let mut kinds = kinds;
         let mut ins = ins;
         if a_vec {
@@ -1656,14 +1759,35 @@ impl Planner<'_> {
             kinds[1] = ins[1].0;
         }
         let mut defs = gemm_order(true, true);
-        defs.push_str(&conv_defs(bias, res, a_vec, b_vec));
-        let tm = if a_vec || b_vec { tile_m(og) } else { TILE };
-        let src = if a_vec || b_vec {
-            wide_source_tm(self.f16, &kinds, &defs, a_vec, b_vec, tm)
+        defs.push_str(&conv_defs(
+            bias, res, a_vec, b_vec, fixed_k, ow_pow2, unit_sd,
+        ));
+        let (src, groups) = if b_vec && pix >= 128 {
+            let (tm, rm) = if og <= 16 {
+                (16, 4)
+            } else if og <= 32 {
+                (32, 4)
+            } else if og >= 128 {
+                (128, 8)
+            } else {
+                (64, 8)
+            };
+            (
+                gemm_8x8_source(self.f16, &kinds, &defs, a_vec, tm, rm),
+                self.gemm_grid_tiled(og, pix, n * g, tm, 128)?,
+            )
+        } else if a_vec || b_vec {
+            let (tm, rm) = gemm_tile(og);
+            (
+                wide_source_tiled(self.f16, &kinds, &defs, a_vec, b_vec, tm, rm),
+                self.gemm_grid_tiled(og, pix, n * g, tm, TILE)?,
+            )
         } else {
-            source(self.f16, false, &kinds, false, &defs, false, GEMM)
+            (
+                source(self.f16, false, &kinds, false, &defs, false, GEMM),
+                self.gemm_grid_tiled(og, pix, n * g, TILE, TILE)?,
+            )
         };
-        let groups = self.gemm_grid_tm(og, pix, n * g, tm)?;
         self.push_gemm(src, ins, dst, groups, p, og * pix * cg * kh * kw * n * g);
         Ok(())
     }
