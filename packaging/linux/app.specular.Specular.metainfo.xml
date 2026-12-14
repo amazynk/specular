@@ -219,6 +219,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.7" date="2026-12-14">
+      <description>
+        <p>Live AI upscaling in the viewer via Upscale image… with automatic zoom, draggable Split comparison, tile ETA, and fast centre/view previews for large photos. AI upscaling runs ~3.6× faster on the GPU on its own dedicated device. Settings › Local AI now shows a clear Network is off banner with Open Privacy…, on-demand AI features install cleanly with a library open, and idle CPU usage in Settings, folder listings and occluded windows is fixed.</p>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-12-11">
       <description>
         <p>Batch Convert and Export can enlarge pictures and repair compression with a Local AI model. The macOS disk image is signed and notarised. Windows start failures now say why, and Specular tries another graphics adapter when the first one fails.</p>

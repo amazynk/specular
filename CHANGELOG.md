@@ -6,6 +6,8 @@ All notable changes to Specular are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-14
+
 ### Added
 
 - **Live AI upscale in the viewer.** Choose **Upscale image…** from the command palette or
