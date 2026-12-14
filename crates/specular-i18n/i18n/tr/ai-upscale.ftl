@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = Yapay zekâ ile büyütme
-settings-ai-upscale-help = İstediğinizde bir fotoğrafı büyütür veya sıkıştırma bozulmalarını onarır — gezinirken asla otomatik çalışmaz. Açık bir fotoğrafta önizlemek ve kopya kaydetmek için Görüntüyü büyüt… seçeneğini kullanın ya da Dönüştür ve Dışa Aktar içinde Yapay zekâ ile büyütme seçin.
+settings-ai-upscale-help = Görüntüyü büyüt…, Dönüştür veya Dışa Aktar ile istediğinizde büyütür veya onarır. Asla otomatik çalışmaz.
 settings-ai-upscale-size = Model
 settings-ai-upscale-size-help = 4× Nomos WebPhoto çoğu fotoğrafa uygundur. Real-ESRGAN General v3 küçük ve hızlıdır; 4× BHI DAT-2 en ince doğal dokuyu korur.
 settings-ai-upscale-size-recommended = Varsayılan
@@ -36,3 +36,12 @@ upscale-save-failed = Büyütülmüş kopya kaydedilemedi: { $reason }
 upscale-stop = Durdur
 upscale-retry = Tekrar dene
 upscale-done = Bitti
+ai-network-off-title = Ağ kapalı
+ai-network-off-state = Ağ kapalı
+ai-open-privacy = Gizliliği aç…
+upscale-progress-eta = { $model } ile büyütülüyor… { $done } / { $total } · yaklaşık { $time } kaldı
+upscale-large-scaled = Büyük görsel: { $sw } × { $sh } → { $w } × { $h }. Daha küçük bir alanı büyütmek için yakınlaştırın.
+upscale-large-same = Büyük görsel: { $w } × { $h }. Daha küçük bir alanı büyütmek için yakınlaştırın.
+upscale-preview-center = Merkezi önizle ({ $tiles } karo)
+upscale-upscale-view = Görünümü büyüt ({ $tiles } karo)
+upscale-full-image = Tüm görsel ({ $tiles } karo)

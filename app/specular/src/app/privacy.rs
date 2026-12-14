@@ -105,6 +105,9 @@ impl App {
             }
             specular_log::info!(target: specular_log::SETTINGS, "network off");
         }
+        if off::is_off() != was {
+            super::ai::mark_stale();
+        }
         self.privacy_panel();
         self.stream_settings_apply();
     }

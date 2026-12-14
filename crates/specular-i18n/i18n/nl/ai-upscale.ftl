@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = AI-vergroting
-settings-ai-upscale-help = Vergroot een foto of herstel compressieartefacten op verzoek — draait nooit automatisch tijdens het bladeren. Kies Afbeelding vergroten… bij een geopende foto voor een voorvertoning en om een kopie op te slaan, of kies AI-vergroting in Converteren en Exporteren.
+settings-ai-upscale-help = Vergroot een foto of herstel compressie op verzoek via Afbeelding vergroten…, Converteren of Exporteren. Nooit automatisch.
 settings-ai-upscale-size = Model
 settings-ai-upscale-size-help = 4× Nomos WebPhoto past bij de meeste foto’s. Real-ESRGAN General v3 is klein en snel; 4× BHI DAT-2 behoudt de fijnste natuurlijke textuur.
 settings-ai-upscale-size-recommended = Standaard
@@ -36,3 +36,21 @@ upscale-save-failed = Kan vergrote kopie niet opslaan: { $reason }
 upscale-stop = Stoppen
 upscale-retry = Opnieuw proberen
 upscale-done = Gereed
+ai-network-off-title = Netwerk staat uit
+ai-network-off-state = Netwerk uit
+ai-open-privacy = Privacy openen…
+upscale-progress-eta = Vergroten met { $model }… { $done } / { $total } · nog ongeveer { $time }
+upscale-large-scaled = Grote afbeelding: { $sw } × { $sh } → { $w } × { $h }. Zoom in om een kleiner gebied te vergroten.
+upscale-large-same = Grote afbeelding: { $w } × { $h }. Zoom in om een kleiner gebied te vergroten.
+upscale-preview-center = { $tiles ->
+    [one] Voorbeeld midden (1 tegel)
+   *[other] Voorbeeld midden ({ $tiles } tegels)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Weergave vergroten (1 tegel)
+   *[other] Weergave vergroten ({ $tiles } tegels)
+}
+upscale-full-image = { $tiles ->
+    [one] Volledige afbeelding (1 tegel)
+   *[other] Volledige afbeelding ({ $tiles } tegels)
+}

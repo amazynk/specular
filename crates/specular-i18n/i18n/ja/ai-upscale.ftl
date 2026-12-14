@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = AI 超解像
-settings-ai-upscale-help = 必要なときだけ写真を拡大したり圧縮ノイズを修復したりします。閲覧中に自動実行されることはありません。開いている写真で「画像を拡大…」を選ぶとプレビューとコピー保存ができ、変換や書き出しでも AI 超解像を選べます。
+settings-ai-upscale-help = 「画像を拡大…」、変換、書き出しで必要なときだけ拡大・修復します。自動実行はされません。
 settings-ai-upscale-size = モデル
 settings-ai-upscale-size-help = 4× Nomos WebPhoto は多くの写真に適しています。Real-ESRGAN General v3 は軽量で高速、4× BHI DAT-2 は細かな自然な質感を最もよく保ちます。
 settings-ai-upscale-size-recommended = 既定
@@ -36,3 +36,12 @@ upscale-save-failed = 拡大したコピーを保存できませんでした: { 
 upscale-stop = 停止
 upscale-retry = 再試行
 upscale-done = 完了
+ai-network-off-title = ネットワークがオフです
+ai-network-off-state = オフライン
+ai-open-privacy = プライバシーを開く…
+upscale-progress-eta = { $model } で拡大中… { $done } / { $total } · 残り約 { $time }
+upscale-large-scaled = 大きな画像: { $sw } × { $sh } → { $w } × { $h }。ズームインすると狭い範囲だけ拡大できます。
+upscale-large-same = 大きな画像: { $w } × { $h }。ズームインすると狭い範囲だけ拡大できます。
+upscale-preview-center = 中央をプレビュー（{ $tiles } タイル）
+upscale-upscale-view = 表示範囲を拡大（{ $tiles } タイル）
+upscale-full-image = 画像全体（{ $tiles } タイル）

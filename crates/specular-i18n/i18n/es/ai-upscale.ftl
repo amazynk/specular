@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = Ampliación con IA
-settings-ai-upscale-help = Amplía una foto o repara artefactos de compresión bajo demanda — nunca se ejecuta automáticamente al explorar. Elige Ampliar imagen… en una foto abierta para previsualizar y guardar una copia, o selecciona Ampliación con IA en Convertir y Exportar.
+settings-ai-upscale-help = Amplía una foto o repara compresión bajo demanda con Ampliar imagen…, Convertir o Exportar. Nunca corre automáticamente.
 settings-ai-upscale-size = Modelo
 settings-ai-upscale-size-help = 4× Nomos WebPhoto sirve para la mayoría de fotos. Real-ESRGAN General v3 es pequeño y rápido; 4× BHI DAT-2 conserva la textura natural más fina.
 settings-ai-upscale-size-recommended = Predeterminado
@@ -36,3 +36,21 @@ upscale-save-failed = No se pudo guardar la copia ampliada: { $reason }
 upscale-stop = Detener
 upscale-retry = Reintentar
 upscale-done = Listo
+ai-network-off-title = La red está desactivada
+ai-network-off-state = Sin red
+ai-open-privacy = Abrir Privacidad…
+upscale-progress-eta = Ampliando con { $model }… { $done } / { $total } · quedan unos { $time }
+upscale-large-scaled = Imagen grande: { $sw } × { $sh } → { $w } × { $h }. Acerca para ampliar un área menor.
+upscale-large-same = Imagen grande: { $w } × { $h }. Acerca para ampliar un área menor.
+upscale-preview-center = { $tiles ->
+    [one] Vista previa del centro (1 bloque)
+   *[other] Vista previa del centro ({ $tiles } bloques)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Ampliar vista (1 bloque)
+   *[other] Ampliar vista ({ $tiles } bloques)
+}
+upscale-full-image = { $tiles ->
+    [one] Imagen completa (1 bloque)
+   *[other] Imagen completa ({ $tiles } bloques)
+}

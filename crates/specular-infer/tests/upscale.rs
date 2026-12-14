@@ -485,3 +485,119 @@ fn real_checkpoints_convert_and_run_gpu_and_cpu() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+#[ignore = "GPU tile timing measurement"]
+fn realplksr_tile_profile() {
+    use specular_infer::graph::{Act, Conv2d};
+    use std::time::Instant;
+    let Some(ctx) = common::ctx() else {
+        eprintln!("no GPU");
+        return;
+    };
+    let c = RealPlksrConfig {
+        dim: 64,
+        hidden: 128,
+        partial: 16,
+        kernel: 17,
+        blocks: 28,
+        last_index: 29,
+        scale: 4,
+    };
+    let mut w = RandomWeights {
+        seed: 7,
+        f16: true,
+    };
+    let g = realplksr_graph(&mut w, &c, (256, 256)).unwrap();
+    let mut gg = specular_infer::gpu::GpuGraph::new(ctx, &g).unwrap();
+    let x = Rng::new(3).tensor(&[1, 3, 256, 256], 1.0);
+    // Warm up.
+    let _ = gg.run(&[Feed::Tensor(&x)]).unwrap();
+    let t0 = Instant::now();
+    let _ = gg.run(&[Feed::Tensor(&x)]).unwrap();
+    let wall = t0.elapsed();
+    eprintln!(
+        "RealPLKSR 256x256 (28 blocks): wall={:.1} ms, stats={:?}, features={:?}",
+        wall.as_secs_f64() * 1e3,
+        gg.last_run(),
+        ctx.features()
+    );
+    // Also isolate each op inside one block (dim=64, hidden=128, partial=16, k=17) on 256x256.
+    let time_graph = |name: &str, g: &specular_infer::Graph, x: &Tensor| {
+        let mut gg = specular_infer::gpu::GpuGraph::new(ctx, g).unwrap();
+        let _ = gg.run(&[Feed::Tensor(x)]).unwrap();
+        let t = Instant::now();
+        let iters = 5;
+        for _ in 0..iters {
+            let _ = gg.run(&[Feed::Tensor(x)]).unwrap();
+        }
+        eprintln!(
+            "  {name:34}: {:7.2} ms (x28 = {:7.1} ms)",
+            t.elapsed().as_secs_f64() * 1e3 / f64::from(iters),
+            t.elapsed().as_secs_f64() * 1e3 / f64::from(iters) * 28.0
+        );
+    };
+    let f64_x = Rng::new(1).tensor(&[1, 64, 256, 256], 1.0);
+    let f128_x = Rng::new(2).tensor(&[1, 128, 256, 256], 1.0);
+    let f16_x = Rng::new(3).tensor(&[1, 16, 256, 256], 1.0);
+    // 1. channel_mixer.0: 64 -> 128 3x3 + Mish
+    {
+        let mut g = specular_infer::Graph::new();
+        let inp = g.input(&[1, 64, 256, 256], specular_infer::DType::F32).unwrap();
+        let cw = g.constant(Rng::new(4).tensor(&[128, 64, 3, 3], 0.1).to_f16()).unwrap();
+        let cb = g.constant(Rng::new(5).tensor(&[128], 0.1).to_f16()).unwrap();
+        let y = g.conv2d(inp, cw, Some(cb), Conv2d::same(3, 1).act(Act::Mish)).unwrap();
+        g.output(y).unwrap();
+        time_graph("channel_mixer.0 (64->128 3x3)", &g, &f64_x);
+    }
+    // 2. channel_mixer.2: 128 -> 64 3x3
+    {
+        let mut g = specular_infer::Graph::new();
+        let inp = g.input(&[1, 128, 256, 256], specular_infer::DType::F32).unwrap();
+        let cw = g.constant(Rng::new(6).tensor(&[64, 128, 3, 3], 0.1).to_f16()).unwrap();
+        let cb = g.constant(Rng::new(7).tensor(&[64], 0.1).to_f16()).unwrap();
+        let y = g.conv2d(inp, cw, Some(cb), Conv2d::same(3, 1)).unwrap();
+        g.output(y).unwrap();
+        time_graph("channel_mixer.2 (128->64 3x3)", &g, &f128_x);
+    }
+    // 3. lk.conv: 16 -> 16 17x17
+    {
+        let mut g = specular_infer::Graph::new();
+        let inp = g.input(&[1, 16, 256, 256], specular_infer::DType::F32).unwrap();
+        let cw = g.constant(Rng::new(8).tensor(&[16, 16, 17, 17], 0.1).to_f16()).unwrap();
+        let cb = g.constant(Rng::new(9).tensor(&[16], 0.1).to_f16()).unwrap();
+        let y = g.conv2d(inp, cw, Some(cb), Conv2d::same(17, 1)).unwrap();
+        g.output(y).unwrap();
+        time_graph("lk.conv (16->16 17x17)", &g, &f16_x);
+    }
+    // 4. attn.f.0: 64 -> 64 3x3 + Sigmoid
+    {
+        let mut g = specular_infer::Graph::new();
+        let inp = g.input(&[1, 64, 256, 256], specular_infer::DType::F32).unwrap();
+        let cw = g.constant(Rng::new(10).tensor(&[64, 64, 3, 3], 0.1).to_f16()).unwrap();
+        let cb = g.constant(Rng::new(11).tensor(&[64], 0.1).to_f16()).unwrap();
+        let y = g.conv2d(inp, cw, Some(cb), Conv2d::same(3, 1).act(Act::Sigmoid)).unwrap();
+        g.output(y).unwrap();
+        time_graph("attn.f.0 (64->64 3x3)", &g, &f64_x);
+    }
+    // 5. refine: 64 -> 64 1x1
+    {
+        let mut g = specular_infer::Graph::new();
+        let inp = g.input(&[1, 64, 256, 256], specular_infer::DType::F32).unwrap();
+        let cw = g.constant(Rng::new(12).tensor(&[64, 64, 1, 1], 0.1).to_f16()).unwrap();
+        let cb = g.constant(Rng::new(13).tensor(&[64], 0.1).to_f16()).unwrap();
+        let y = g.conv2d(inp, cw, Some(cb), Conv2d::default()).unwrap();
+        g.output(y).unwrap();
+        time_graph("refine (64->64 1x1)", &g, &f64_x);
+    }
+    // 6. GroupNorm (4 groups on [1, 64, 256, 256])
+    {
+        let mut g = specular_infer::Graph::new();
+        let inp = g.input(&[1, 64, 256, 256], specular_infer::DType::F32).unwrap();
+        let nw = g.constant(Rng::new(14).tensor(&[64], 1.0).to_f16()).unwrap();
+        let nb = g.constant(Rng::new(15).tensor(&[64], 0.0).to_f16()).unwrap();
+        let y = g.group_norm(inp, nw, nb, 4, 1e-5).unwrap();
+        g.output(y).unwrap();
+        time_graph("GroupNorm (4x16x256x256)", &g, &f64_x);
+    }
+}

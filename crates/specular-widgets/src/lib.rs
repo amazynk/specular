@@ -4275,9 +4275,11 @@ impl Chrome {
             self.draw_casting(&mut cx);
             glass = true;
         }
-        self.draw_toasts(&mut cx, now, toast_floor, &mut want);
-        if !self.toasts.is_empty() {
-            glass = true;
+        if self.modal.is_none() {
+            self.draw_toasts(&mut cx, now, toast_floor, &mut want);
+            if !self.toasts.is_empty() {
+                glass = true;
+            }
         }
         // The bar's open menus go over the toasts and the indicator: nothing covers an open
         // menu or takes its clicks.
@@ -4359,6 +4361,14 @@ impl Chrome {
             }
             cx.dl.pop_opacity();
             glass = true;
+        }
+        // Toasts triggered while a modal (such as Settings) is open draw above it so feedback
+        // is never hidden behind the modal sheet.
+        if self.modal.is_some() {
+            self.draw_toasts(&mut cx, now, toast_floor, &mut want);
+            if !self.toasts.is_empty() {
+                glass = true;
+            }
         }
 
         // Tooltip.

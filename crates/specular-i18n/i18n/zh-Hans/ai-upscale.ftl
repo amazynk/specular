@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = AI 超分辨率放大
-settings-ai-upscale-help = 按需放大照片或修复压缩伪影——浏览时绝不会自动运行。可在打开的照片上选择“放大图像…”以实时预览并另存副本，或在转换与导出中选择 AI 超分辨率放大。
+settings-ai-upscale-help = 通过“放大图像…”、转换或导出按需放大照片或修复压缩伪影，绝不自动运行。
 settings-ai-upscale-size = 模型
 settings-ai-upscale-size-help = 4× Nomos WebPhoto 适合大多数照片。Real-ESRGAN General v3 小巧快速；4× BHI DAT-2 保留最细腻的自然纹理。
 settings-ai-upscale-size-recommended = 默认
@@ -36,3 +36,12 @@ upscale-save-failed = 无法保存放大后的副本：{ $reason }
 upscale-stop = 停止
 upscale-retry = 重试
 upscale-done = 完成
+ai-network-off-title = 网络已关闭
+ai-network-off-state = 网络已关闭
+ai-open-privacy = 打开隐私设置…
+upscale-progress-eta = 正在使用 { $model } 放大… { $done } / { $total } · 剩余约 { $time }
+upscale-large-scaled = 大图：{ $sw } × { $sh } → { $w } × { $h }。放大视图可仅处理较小区域。
+upscale-large-same = 大图：{ $w } × { $h }。放大视图可仅处理较小区域。
+upscale-preview-center = 预览中心（{ $tiles } 块）
+upscale-upscale-view = 放大当前视图（{ $tiles } 块）
+upscale-full-image = 整张图像（{ $tiles } 块）

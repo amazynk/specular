@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = Ingrandimento IA
-settings-ai-upscale-help = Ingrandisce una foto o riduce gli artefatti di compressione su richiesta — non viene mai eseguito automaticamente durante la navigazione. Scegli Ingrandisci immagine… su una foto aperta per l’anteprima e il salvataggio di una copia, oppure seleziona Ingrandimento IA in Converti ed Esporta.
+settings-ai-upscale-help = Ingrandisce una foto o riduce la compressione su richiesta tramite Ingrandisci immagine…, Converti o Esporta. Mai automatico.
 settings-ai-upscale-size = Modello
 settings-ai-upscale-size-help = 4× Nomos WebPhoto è adatto alla maggior parte delle foto. Real-ESRGAN General v3 è piccolo e veloce; 4× BHI DAT-2 preserva le trame naturali più fini.
 settings-ai-upscale-size-recommended = Predefinito
@@ -36,3 +36,21 @@ upscale-save-failed = Impossibile salvare la copia ingrandita: { $reason }
 upscale-stop = Interrompi
 upscale-retry = Riprova
 upscale-done = Fine
+ai-network-off-title = Rete disattivata
+ai-network-off-state = Rete spenta
+ai-open-privacy = Apri Privacy…
+upscale-progress-eta = Ingrandimento con { $model }… { $done } / { $total } · mancano circa { $time }
+upscale-large-scaled = Immagine grande: { $sw } × { $sh } → { $w } × { $h }. Ingrandisci la vista per elaborare un’area più piccola.
+upscale-large-same = Immagine grande: { $w } × { $h }. Ingrandisci la vista per elaborare un’area più piccola.
+upscale-preview-center = { $tiles ->
+    [one] Anteprima centro (1 tassello)
+   *[other] Anteprima centro ({ $tiles } tasselli)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Ingrandisci vista (1 tassello)
+   *[other] Ingrandisci vista ({ $tiles } tasselli)
+}
+upscale-full-image = { $tiles ->
+    [one] Immagine intera (1 tassello)
+   *[other] Immagine intera ({ $tiles } tasselli)
+}

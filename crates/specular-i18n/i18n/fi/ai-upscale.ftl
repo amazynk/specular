@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = Tekoälysuurennus
-settings-ai-upscale-help = Suurenna kuva tai korjaa pakkausvirheitä tarvittaessa — ei suoriudu koskaan automaattisesti selatessa. Valitse avoimessa kuvassa Suurenna kuva… esikatselua ja kopion tallennusta varten, tai valitse Tekoälysuurennus Muunna- ja Vie-toiminnoissa.
+settings-ai-upscale-help = Suurenna kuva tai korjaa pakkausvirheitä tarvittaessa toiminnoilla Suurenna kuva…, Muunna tai Vie. Ei suoriudu automaattisesti.
 settings-ai-upscale-size = Malli
 settings-ai-upscale-size-help = 4× Nomos WebPhoto sopii useimpiin valokuviin. Real-ESRGAN General v3 on pieni ja nopea; 4× BHI DAT-2 säilyttää hienoimman luonnollisen tekstuurin.
 settings-ai-upscale-size-recommended = Oletus
@@ -36,3 +36,21 @@ upscale-save-failed = Suurennettua kopiota ei voitu tallentaa: { $reason }
 upscale-stop = Pysäytä
 upscale-retry = Yritä uudelleen
 upscale-done = Valmis
+ai-network-off-title = Verkko on pois päältä
+ai-network-off-state = Verkko pois
+ai-open-privacy = Avaa Tietosuoja…
+upscale-progress-eta = Suurennetaan mallilla { $model }… { $done } / { $total } · noin { $time } jäljellä
+upscale-large-scaled = Suuri kuva: { $sw } × { $sh } → { $w } × { $h }. Lähennä suurentaaksesi pienemmän alueen.
+upscale-large-same = Suuri kuva: { $w } × { $h }. Lähennä suurentaaksesi pienemmän alueen.
+upscale-preview-center = { $tiles ->
+    [one] Esikatsele keskiosa (1 ruutu)
+   *[other] Esikatsele keskiosa ({ $tiles } ruutua)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Suurenna näkymä (1 ruutu)
+   *[other] Suurenna näkymä ({ $tiles } ruutua)
+}
+upscale-full-image = { $tiles ->
+    [one] Koko kuva (1 ruutu)
+   *[other] Koko kuva ({ $tiles } ruutua)
+}

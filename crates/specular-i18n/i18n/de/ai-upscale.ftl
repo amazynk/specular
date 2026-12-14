@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = KI-Hochskalierung
-settings-ai-upscale-help = Vergrößert ein Foto oder repariert Kompressionsartefakte auf Anfrage — läuft niemals automatisch beim Durchsehen. Wählen Sie bei einem geöffneten Foto „Bild hochskalieren…“ für Vorschau und Kopie, oder nutzen Sie KI-Hochskalierung beim Konvertieren und Exportieren.
+settings-ai-upscale-help = Vergrößert Fotos oder repariert Kompression auf Anfrage über „Bild hochskalieren…“, Konvertieren oder Export. Läuft nie automatisch.
 settings-ai-upscale-size = Modell
 settings-ai-upscale-size-help = 4× Nomos WebPhoto eignet sich für die meisten Fotos. Real-ESRGAN General v3 ist klein und schnell; 4× BHI DAT-2 erhält feinste natürliche Strukturen.
 settings-ai-upscale-size-recommended = Standard
@@ -36,3 +36,21 @@ upscale-save-failed = Hochskalierte Kopie konnte nicht gespeichert werden: { $re
 upscale-stop = Stopp
 upscale-retry = Erneut versuchen
 upscale-done = Fertig
+ai-network-off-title = Netzwerk ist aus
+ai-network-off-state = Netzwerk aus
+ai-open-privacy = Datenschutz öffnen…
+upscale-progress-eta = Hochskalierung mit { $model }… { $done } / { $total } · noch etwa { $time }
+upscale-large-scaled = Großes Bild: { $sw } × { $sh } → { $w } × { $h }. Zum Hochskalieren eines kleineren Bereichs hineinzoomen.
+upscale-large-same = Großes Bild: { $w } × { $h }. Zum Hochskalieren eines kleineren Bereichs hineinzoomen.
+upscale-preview-center = { $tiles ->
+    [one] Mitte vorschauen (1 Kachel)
+   *[other] Mitte vorschauen ({ $tiles } Kacheln)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Ansicht hochskalieren (1 Kachel)
+   *[other] Ansicht hochskalieren ({ $tiles } Kacheln)
+}
+upscale-full-image = { $tiles ->
+    [one] Ganzes Bild (1 Kachel)
+   *[other] Ganzes Bild ({ $tiles } Kacheln)
+}

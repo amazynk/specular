@@ -1,6 +1,6 @@
 # Specular — AI upscaling and compression repair (Local AI pack, viewer, Convert, Export). English.
 settings-ai-upscale = AI upscale
-settings-ai-upscale-help = Enlarge a photo or repair compression on demand — never runs automatically while browsing. Choose Upscale image… on an open photo to preview and save a copy, or select AI upscale in Convert and Export.
+settings-ai-upscale-help = Enlarge a photo or repair compression on demand via Upscale image…, Convert, or Export. Never runs automatically.
 settings-ai-upscale-size = Model
 settings-ai-upscale-size-help = 4× Nomos WebPhoto suits most photos. Real-ESRGAN General v3 is tiny and fast; 4× BHI DAT-2 preserves the finest natural texture.
 settings-ai-upscale-size-recommended = Default
@@ -36,3 +36,21 @@ upscale-save-failed = Could not save upscaled copy: { $reason }
 upscale-stop = Stop
 upscale-retry = Try again
 upscale-done = Done
+ai-network-off-title = Network is off
+ai-network-off-state = Network off
+ai-open-privacy = Open Privacy…
+upscale-progress-eta = Upscaling with { $model }… { $done } / { $total } · about { $time } left
+upscale-large-scaled = Large image: { $sw } × { $sh } → { $w } × { $h }. Zoom in to upscale a smaller area.
+upscale-large-same = Large image: { $w } × { $h }. Zoom in to upscale a smaller area.
+upscale-preview-center = { $tiles ->
+    [one] Preview center (1 tile)
+   *[other] Preview center ({ $tiles } tiles)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Upscale view (1 tile)
+   *[other] Upscale view ({ $tiles } tiles)
+}
+upscale-full-image = { $tiles ->
+    [one] Full image (1 tile)
+   *[other] Full image ({ $tiles } tiles)
+}

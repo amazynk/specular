@@ -8,7 +8,7 @@
 //! Model curation and clean-room architecture wiring follow Sebastian Solano's RePixel
 //! (<https://github.com/juansebsol/re-pixel>, MIT OR Apache-2.0).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -17,10 +17,86 @@ use specular_convert::PixelUpscaler;
 use specular_core::CancelToken;
 use specular_gfx::wgpu;
 use specular_i18n::t;
+use specular_infer::gpu::Context;
+use specular_infer::safetensors::SafeTensorsFile;
+use specular_infer::upscale::Arch;
 
 /// Default denoise blend strength for `realesr-general-x4v3` when its weak-denoise sibling is
 /// installed (`0.0` = weak denoise, `1.0` = strong denoise).
 const DEFAULT_DENOISE: f32 = 0.5;
+
+/// Dedicated compute GPU context for heavy AI upscaling, isolated from the window's surface
+/// `wgpu::Device` so multi-second compute tiles never block `Surface::configure` or UI frames
+/// (and compiled WGSL pipelines stay warm across runs).
+fn dedicated_context(fallback: Option<(wgpu::Device, wgpu::Queue)>) -> Option<Context> {
+    // Respect callers that explicitly requested CPU-only / headless operation.
+    fallback.as_ref()?;
+    static DEDICATED: OnceLock<Mutex<Option<Context>>> = OnceLock::new();
+    let slot = DEDICATED.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock();
+    if let Some(ctx) = guard.as_ref()
+        && !ctx.is_lost()
+    {
+        return Some(ctx.clone());
+    }
+    match specular_gfx::Gpu::new() {
+        Ok(gpu) => {
+            let ctx = Context::new(&gpu.device, &gpu.queue);
+            *guard = Some(ctx.clone());
+            Some(ctx)
+        }
+        Err(e) => {
+            specular_log::warn!(
+                target: specular_log::GPU,
+                "ai: upscale dedicated GPU device unavailable ({e}); sharing window device"
+            );
+            drop(guard);
+            let mut session = super::device::Session::new(fallback);
+            session.context().cloned()
+        }
+    }
+}
+
+/// Header-only cost estimate for an installed upscale model (scale, tile stride, output size).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UpscalePlan {
+    pub scale: u32,
+    pub tile_stride: u32,
+    pub total_tiles: usize,
+    pub out_w: u32,
+    pub out_h: u32,
+}
+
+impl UpscalePlan {
+    /// Tile count to upscale a `w × h` pixel region with this model's tiling stride.
+    pub(crate) fn tiles_for(&self, w: u32, h: u32) -> usize {
+        let s = self.tile_stride.max(1) as usize;
+        (w.max(1) as usize).div_ceil(s) * (h.max(1) as usize).div_ceil(s)
+    }
+}
+
+/// Reads only the safetensors JSON header of `prefer` (or the primary installed upscale model)
+/// to report its scale, tile stride, and tile count for a `w × h` image without loading weights.
+pub(crate) fn plan_info(prefer: Option<&str>, w: u32, h: u32) -> Option<UpscalePlan> {
+    let manifest = specular_ai::Manifest::load();
+    let data = specular_settings::Locations::detect().data_dir;
+    let store = specular_ai::install::Store::new(&data);
+    let prefer = prefer.filter(|s| !s.trim().is_empty());
+    let model = aiu::find(&manifest, store.root(), &store.installed(), prefer)?;
+    let st = SafeTensorsFile::open(&model.path).ok()?;
+    let arch = Arch::from_header(&st.header).ok()?;
+    let scale = arch.scale() as u32;
+    let tiling = arch.tiling();
+    let tile_stride = tiling.stride().max(1) as u32;
+    let (cx, cy) = tiling.cells(w.max(1) as usize, h.max(1) as usize);
+    Some(UpscalePlan {
+        scale,
+        tile_stride,
+        total_tiles: cx * cy,
+        out_w: w.saturating_mul(scale),
+        out_h: h.saturating_mul(scale),
+    })
+}
 
 /// Result of a one-off live viewer AI upscale.
 pub(crate) struct UpscaleOutput {
@@ -28,7 +104,6 @@ pub(crate) struct UpscaleOutput {
     pub width: u32,
     pub height: u32,
     pub model_name: String,
-    pub scale: u32,
     pub on_gpu: bool,
     pub elapsed: Duration,
 }
@@ -71,8 +146,8 @@ fn load_upscaler(
     let min_memory_mb = manifest
         .model(&model.id)
         .map_or(512, |m| u64::from(m.runtime.min_memory_mb));
-    let mut session = super::device::Session::new(gpu);
-    let ctx = aiu::choose_gpu(session.context(), specular_core::paths::selector()).cloned();
+    let dedicated = dedicated_context(gpu);
+    let ctx = aiu::choose_gpu(dedicated.as_ref(), specular_core::paths::selector()).cloned();
     let net = Upscaler::new(model, DEFAULT_DENOISE, ctx.as_ref(), threads.clamp(1, 8))
         .map_err(|e| e.to_string())?;
     let scale = net.scale() as u32;
@@ -162,7 +237,6 @@ pub(crate) fn upscale_once(
         width: ow as u32,
         height: oh as u32,
         model_name,
-        scale: net.scale() as u32,
         on_gpu,
         elapsed,
     }))

@@ -639,6 +639,12 @@ fn addon_feature(pack: &Pack, id: &str) -> Option<Feature> {
         .find(|f| !pack.manifest().addon_models(*f, id, true).is_empty())
 }
 
+/// Marks the Local AI settings page stale so it rebuilds on the next tick (for example
+/// after toggling No network in Settings › Privacy).
+pub(crate) fn mark_stale() {
+    STALE.store(true, Ordering::Relaxed);
+}
+
 /// What a button asks of the app besides the pack's own work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Follow {
@@ -656,6 +662,8 @@ pub(crate) enum Follow {
     Open(String),
     /// Ask "Remove <add-on>?" (its name) before removing it.
     ConfirmRemoveAddon(String),
+    /// Jump to Settings › Privacy › No network so the user can allow downloads.
+    OpenPrivacy,
 }
 
 /// A Local AI panel's button: starts the pack's work and returns at once (nothing here
@@ -724,6 +732,7 @@ pub(crate) fn act(pack: &Pack, key: &str, e: &PanelEvent) -> Follow {
                 pack.set_text_indexing(on);
                 Follow::Nothing
             }
+            Some(AiRowAction::OpenPrivacy) => Follow::OpenPrivacy,
             None => Follow::Nothing,
         },
         PanelEvent::Action if key == ai_keys::PEOPLE => {
@@ -1193,9 +1202,19 @@ impl App {
         match act(&pack, key, e) {
             Follow::Nothing => {}
             Follow::TurnOn(f) => {
-                self.store.update(Origin::SettingsWindow, |s| set_on(s, f));
-                // Also when it was on already (a failed install is tried again).
-                push(&mut STATE.lock(), Work::Look(f, Why::On));
+                let tier = match plan::choice(size_setting(&self.settings, f)) {
+                    Some(SizeChoice::Tier(t)) => t,
+                    _ => Tier::Standard,
+                };
+                if specular_core::net::off::is_off() && pack.needs_network(f, tier) {
+                    let now = self.now();
+                    self.chrome.open_settings_at(super::privacy::PANEL);
+                    self.chrome.toast(t!("network-off"), None, now);
+                } else {
+                    self.store.update(Origin::SettingsWindow, |s| set_on(s, f));
+                    // Also when it was on already (a failed install is tried again).
+                    push(&mut STATE.lock(), Work::Look(f, Why::On));
+                }
             }
             Follow::Work(w) => push(&mut STATE.lock(), w),
             Follow::Revert(f) => {
@@ -1234,6 +1253,9 @@ impl App {
                     t!("ai-button", action = "remove"),
                     crate::app::items::AI_ADDON_REMOVE,
                 );
+            }
+            Follow::OpenPrivacy => {
+                self.chrome.open_settings_at(super::privacy::PANEL);
             }
         }
         STALE.store(true, Ordering::Relaxed);

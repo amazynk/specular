@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = Powiększanie SI
-settings-ai-upscale-help = Powiększa zdjęcie lub usuwa artefakty kompresji na żądanie — nigdy nie uruchamia się automatycznie podczas przeglądania. Wybierz Powiększ obraz… dla otwartego zdjęcia, aby zobaczyć podgląd i zapisać kopię, lub użyj Powiększania SI w Konwersji i Eksporcie.
+settings-ai-upscale-help = Powiększa zdjęcie lub naprawia kompresję na żądanie przez Powiększ obraz…, Konwersję lub Eksport. Nigdy automatycznie.
 settings-ai-upscale-size = Model
 settings-ai-upscale-size-help = 4× Nomos WebPhoto sprawdza się w większości zdjęć. Real-ESRGAN General v3 jest mały i szybki; 4× BHI DAT-2 zachowuje najdrobniejszą naturalną fakturę.
 settings-ai-upscale-size-recommended = Domyślny
@@ -36,3 +36,27 @@ upscale-save-failed = Nie można zapisać powiększonej kopii: { $reason }
 upscale-stop = Zatrzymaj
 upscale-retry = Spróbuj ponownie
 upscale-done = Gotowe
+ai-network-off-title = Sieć jest wyłączona
+ai-network-off-state = Sieć wył.
+ai-open-privacy = Otwórz Prywatność…
+upscale-progress-eta = Powiększanie za pomocą { $model }… { $done } / { $total } · zostało około { $time }
+upscale-large-scaled = Duży obraz: { $sw } × { $sh } → { $w } × { $h }. Przybliż, aby powiększyć mniejszy obszar.
+upscale-large-same = Duży obraz: { $w } × { $h }. Przybliż, aby powiększyć mniejszy obszar.
+upscale-preview-center = { $tiles ->
+    [one] Podgląd środka (1 kafelek)
+    [few] Podgląd środka ({ $tiles } kafelki)
+    [many] Podgląd środka ({ $tiles } kafelków)
+   *[other] Podgląd środka ({ $tiles } kafelka)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Powiększ widok (1 kafelek)
+    [few] Powiększ widok ({ $tiles } kafelki)
+    [many] Powiększ widok ({ $tiles } kafelków)
+   *[other] Powiększ widok ({ $tiles } kafelka)
+}
+upscale-full-image = { $tiles ->
+    [one] Cały obraz (1 kafelek)
+    [few] Cały obraz ({ $tiles } kafelki)
+    [many] Cały obraz ({ $tiles } kafelków)
+   *[other] Cały obraz ({ $tiles } kafelka)
+}

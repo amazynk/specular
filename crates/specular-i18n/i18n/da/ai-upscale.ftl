@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = AI-opskalering
-settings-ai-upscale-help = Forstør et foto eller reparer komprimering efter behov — kører aldrig automatisk under gennemgang. Vælg Opskalér billede… på et åbent foto for at se resultatet og gemme en kopi, eller vælg AI-opskalering i Konvertér og Eksportér.
+settings-ai-upscale-help = Forstør et foto eller reparer komprimering efter behov via Opskalér billede…, Konvertér eller Eksportér. Kører aldrig automatisk.
 settings-ai-upscale-size = Model
 settings-ai-upscale-size-help = 4× Nomos WebPhoto passer til de fleste fotos. Real-ESRGAN General v3 er lille og hurtig; 4× BHI DAT-2 bevarer den fineste naturlige tekstur.
 settings-ai-upscale-size-recommended = Standard
@@ -36,3 +36,21 @@ upscale-save-failed = Kunne ikke gemme opskaleret kopi: { $reason }
 upscale-stop = Stop
 upscale-retry = Prøv igen
 upscale-done = Færdig
+ai-network-off-title = Netværket er slået fra
+ai-network-off-state = Netværk fra
+ai-open-privacy = Åbn Privatliv…
+upscale-progress-eta = Opskalerer med { $model }… { $done } / { $total } · ca. { $time } tilbage
+upscale-large-scaled = Stort billede: { $sw } × { $sh } → { $w } × { $h }. Zoom ind for at opskalere et mindre område.
+upscale-large-same = Stort billede: { $w } × { $h }. Zoom ind for at opskalere et mindre område.
+upscale-preview-center = { $tiles ->
+    [one] Forhåndsvis midten (1 felt)
+   *[other] Forhåndsvis midten ({ $tiles } felter)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Opskaler visning (1 felt)
+   *[other] Opskaler visning ({ $tiles } felter)
+}
+upscale-full-image = { $tiles ->
+    [one] Hele billedet (1 felt)
+   *[other] Hele billedet ({ $tiles } felter)
+}

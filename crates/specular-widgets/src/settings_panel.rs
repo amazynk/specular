@@ -182,8 +182,8 @@ pub(crate) fn draw(
     let title_s = cx.style(metrics::FONT_BODY).weight(650.0);
     let label_s = cx.style(metrics::FONT_BODY).weight(520.0);
     let line_s = cx.style(metrics::FONT_SMALL);
-    let bh = cx.u(30.0);
-    let mut cy = y + 16.0;
+    let bh = cx.u(26.0);
+    let mut cy = y + 12.0;
 
     // Heading and intro (none when both are empty: the rows go on from the setting).
     let headless = p.title.is_empty() && p.intro.is_empty();
@@ -225,16 +225,21 @@ pub(crate) fn draw(
             .map(|l| cx.layout(l, line_s, Some(text_w)))
             .collect();
         let db = (!r.detail.is_empty()).then(|| cx.layout(&r.detail, line_s, Some(text_w)));
-        let vb = cx.layout(&r.value, label_s, Some(ctrl_w));
+        let vb = (!r.value.is_empty()).then(|| cx.layout(&r.value, line_s.weight(520.0), Some(ctrl_w)));
         let bb = r
             .button
             .as_ref()
             .map(|b| cx.layout(b, cx.style(metrics::FONT_LABEL).weight(550.0), None));
         let text_h = lb.height
-            + lines.iter().map(|b| b.height + 3.0).sum::<f32>()
-            + db.as_ref().map_or(0.0, |b| b.height + 3.0);
-        let ctrl_h = vb.height + bb.as_ref().map_or(0.0, |_| 8.0 + bh);
-        let rh = text_h.max(ctrl_h).max(cx.u(32.0)) + 22.0;
+            + lines.iter().map(|b| b.height + 2.0).sum::<f32>()
+            + db.as_ref().map_or(0.0, |b| b.height + 2.0);
+        let ctrl_h = match (&vb, &bb) {
+            (Some(v), Some(_)) => v.height + 4.0 + bh,
+            (Some(v), None) => v.height,
+            (None, Some(_)) => bh,
+            (None, None) => 0.0,
+        };
+        let rh = text_h.max(ctrl_h).max(cx.u(28.0)) + 16.0;
         let row = Rect::new(x - lead, cy, w, rh);
         if visible(row) {
             // The row itself is one accessible element: name, value and the reasons.
@@ -243,14 +248,14 @@ pub(crate) fn draw(
                 Target::Settings(SettingsTarget::PanelRow(key, i)),
             );
             lead_controls(cx, key, i, r, row, (arrow_x, box_x), lb.height, x - row.x);
-            let mut ty = row.y + 11.0;
+            let mut ty = row.y + 8.0;
             cx.block_top(
                 &lb,
                 cx.m_in(Rect::new(x, ty, text_w, lb.height), row),
                 HAlign::Start,
                 cx.pal.text,
             );
-            ty += lb.height + 3.0;
+            ty += lb.height + 2.0;
             for (j, b) in lines.iter().enumerate() {
                 let c = if r.attention && j == 0 {
                     cx.pal.accent
@@ -263,27 +268,31 @@ pub(crate) fn draw(
                     HAlign::Start,
                     c,
                 );
-                ty += b.height + 3.0;
+                ty += b.height + 2.0;
             }
             if let Some(db) = &db {
                 let dr = cx.m_in(Rect::new(x, ty, text_w, db.height), row);
                 cx.block_top(db, dr, HAlign::Start, cx.pal.text_faint);
             }
             let ctrl_x = row.right() - ctrl_w;
-            let mut vy = row.y + 11.0;
-            let vc = if r.attention {
-                cx.pal.accent
-            } else {
-                cx.pal.text
-            };
-            let vr = cx.m_in(Rect::new(ctrl_x, vy, ctrl_w, vb.height), row);
-            cx.block_top(&vb, vr, HAlign::End, vc);
-            vy += vb.height + 8.0;
+            let mut vy = row.y + 8.0;
+            if let Some(vb) = &vb {
+                let vc = if r.attention {
+                    cx.pal.accent
+                } else {
+                    cx.pal.text_muted
+                };
+                let vr = cx.m_in(Rect::new(ctrl_x, vy, ctrl_w, vb.height), row);
+                cx.block_top(vb, vr, HAlign::End, vc);
+                vy += vb.height + 4.0;
+            } else if bb.is_some() {
+                vy = row.y + (rh - bh) * 0.5;
+            }
             if let Some(bb) = &bb {
                 let tgt = Target::Settings(SettingsTarget::PanelButton(key, i));
-                let bw = (bb.width + 24.0).min(ctrl_w);
+                let bw = (bb.width + 20.0).min(ctrl_w);
                 let br = cx.m_in(Rect::new(row.right() - bw, vy, bw, bh), row);
-                button(cx, bb, br, tgt, false);
+                button(cx, bb, br, tgt, r.attention);
             }
             cx.dl.rect(
                 Rect::new(row.x, row.bottom() - 1.0, row.w, 1.0),

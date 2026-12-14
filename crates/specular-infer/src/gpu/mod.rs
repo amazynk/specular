@@ -63,6 +63,9 @@ const CHANNEL_NORM: &str = include_str!("../shaders/channel_norm.wgsl");
 const GATE: &str = include_str!("../shaders/gate.wgsl");
 const REDUCE_ROWS: &str = include_str!("../shaders/reduce_rows.wgsl");
 const GROUP_NORM: &str = include_str!("../shaders/group_norm.wgsl");
+const GROUP_NORM_REDUCE: &str = include_str!("../shaders/group_norm_reduce.wgsl");
+const GROUP_NORM_COMBINE: &str = include_str!("../shaders/group_norm_combine.wgsl");
+const GROUP_NORM_APPLY: &str = include_str!("../shaders/group_norm_apply.wgsl");
 const CONV_TRANSPOSE: &str = include_str!("../shaders/conv_transpose.wgsl");
 const REFLECT_PAD: &str = include_str!("../shaders/reflect_pad.wgsl");
 const DFT: &str = include_str!("../shaders/dft.wgsl");
@@ -225,15 +228,38 @@ fn gemm_order(a_kmajor: bool, b_nmajor: bool) -> String {
     format!("const A_KMAJOR: bool = {a_kmajor};\nconst B_NMAJOR: bool = {b_nmajor};\n")
 }
 
-/// gemm_wide.wgsl with its constants: 64-row tiles, 4 × 4 outputs per thread (as gemm.wgsl;
-/// 8 × 4 per thread and 128-row tiles were not faster on a Radeon 860M), vec4 loads of A
-/// and/or B.
-fn wide_source(f16: bool, kinds: &[Bind], defs: &str, a_vec: bool, b_vec: bool) -> String {
+/// gemm_wide.wgsl with its constants: `tm`-row tiles (`16`, `32`, or `64`), 4 × 4 outputs per
+/// thread, vec4 loads of A and/or B.
+fn wide_source_tm(
+    f16: bool,
+    kinds: &[Bind],
+    defs: &str,
+    a_vec: bool,
+    b_vec: bool,
+    tm: u64,
+) -> String {
     let defs = format!(
-        "{defs}const TM: u32 = {TILE}u;\nconst RM: u32 = 4u;\nconst A_VEC: bool = {a_vec};\n\
+        "{defs}const TM: u32 = {tm}u;\nconst RM: u32 = 4u;\nconst A_VEC: bool = {a_vec};\n\
          const B_VEC: bool = {b_vec};\n"
     );
     source(f16, false, kinds, false, &defs, false, GEMM_WIDE)
+}
+
+fn wide_source(f16: bool, kinds: &[Bind], defs: &str, a_vec: bool, b_vec: bool) -> String {
+    wide_source_tm(f16, kinds, defs, a_vec, b_vec, TILE)
+}
+
+/// Picks the tightest M tile (`16`, `32`, or `64`) for a GEMM with `m` output rows so small-M
+/// convolutions (like RealPLKSR's 16-channel 17×17 partial large kernel) don't waste 75% of
+/// workgroup threads on out-of-bounds rows.
+fn tile_m(m: usize) -> u64 {
+    if m <= 16 {
+        16
+    } else if m <= 32 {
+        32
+    } else {
+        TILE
+    }
 }
 
 /// The GEMM epilogue `store_c` writing `dst[i]` (the expression `index`): bias (the
@@ -286,14 +312,46 @@ const NO_LOAD_A4: &str =
 const NO_LOAD_B4: &str =
     "fn load_b4(z1: u32, z2: u32, k: u32, n: u32) -> vec4<f32> { return vec4<f32>(0.0); }\n";
 
-fn conv_defs(bias: bool, res: Option<usize>, a_vec: bool) -> String {
+fn conv_defs(bias: bool, res: Option<usize>, a_vec: bool, b_vec: bool) -> String {
     let mut s = String::from(if a_vec {
         "fn load_a4(z1: u32, z2: u32, m: u32, k: u32) -> vec4<f32> {\n\
          \x20   return ld1v(((z2 * pu(0u) + m) * pu(2u) + k) >> 2u);\n}\n"
     } else {
         NO_LOAD_A4
     });
-    s.push_str(NO_LOAD_B4);
+    if b_vec {
+        // Valid when stride_x == 1 and ow % 4 == 0: 4 consecutive output indices n..n+4 sit
+        // on the same output row oy at consecutive columns ox..ox+4, so channel/kernel/row
+        // coordinates are computed once instead of four times.
+        s.push_str(
+            "fn load_b4(z1: u32, z2: u32, k: u32, n: u32) -> vec4<f32> {\n\
+             \x20   let kk = pu(7u) * pu(8u);\n\
+             \x20   let ci = k / kk;\n\
+             \x20   let r = k % kk;\n\
+             \x20   let iy = i32((n / pu(9u)) * pu(10u) + (r / pu(8u)) * pu(14u)) - i32(pu(12u));\n\
+             \x20   let h = i32(pu(5u));\n\
+             \x20   if (iy < 0 || iy >= h) {\n\
+             \x20       return vec4<f32>(0.0);\n\
+             \x20   }\n\
+             \x20   let w = i32(pu(6u));\n\
+             \x20   let ix0 = i32((n % pu(9u)) + (r % pu(8u)) * pu(15u)) - i32(pu(13u));\n\
+             \x20   let row = ((z1 * pu(4u) + z2 * pu(16u) + ci) * pu(5u) + u32(iy)) * pu(6u);\n\
+             \x20   if (ix0 >= 0 && ix0 + 3 < w) {\n\
+             \x20       let base = row + u32(ix0);\n\
+             \x20       return vec4<f32>(ld0(base), ld0(base + 1u), ld0(base + 2u), ld0(base + 3u));\n\
+             \x20   }\n\
+             \x20   var out = vec4<f32>(0.0);\n\
+             \x20   for (var j = 0; j < 4; j++) {\n\
+             \x20       let ix = ix0 + j;\n\
+             \x20       if (ix >= 0 && ix < w) {\n\
+             \x20           out[j] = ld0(row + u32(ix));\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   return out;\n}\n",
+        );
+    } else {
+        s.push_str(NO_LOAD_B4);
+    }
     s.push_str(
         "fn load_a(z1: u32, z2: u32, m: u32, k: u32) -> f32 {\n\
          \x20   return ld1((z2 * pu(0u) + m) * pu(2u) + k);\n}\n\
@@ -802,9 +860,9 @@ impl Planner<'_> {
         Ok([x as u32, y as u32, 1])
     }
 
-    fn gemm_grid(&self, m: usize, n: usize, batch: usize) -> Result<[u32; 3], Error> {
+    fn gemm_grid_tm(&self, m: usize, n: usize, batch: usize, tm: u64) -> Result<[u32; 3], Error> {
         let x = (n as u64).div_ceil(TILE);
-        let y = (m as u64).div_ceil(TILE);
+        let y = (m as u64).div_ceil(tm);
         let z = batch as u64;
         if x > self.max_groups || y > self.max_groups || z > self.max_groups {
             return gpu_err(format!(
@@ -812,6 +870,10 @@ impl Planner<'_> {
             ));
         }
         Ok([x as u32, y as u32, z as u32])
+    }
+
+    fn gemm_grid(&self, m: usize, n: usize, batch: usize) -> Result<[u32; 3], Error> {
+        self.gemm_grid_tm(m, n, batch, TILE)
     }
 
     fn push(
@@ -1209,13 +1271,56 @@ impl Planner<'_> {
                 let s = shape(0);
                 let hw = s[2] * s[3];
                 let rows = s[0] * groups;
-                p[0] = u(rows);
-                p[1] = u(s[1] / groups * hw);
-                p[2] = eps.to_bits();
-                p[3] = u(hw);
-                p[4] = u(s[1] / groups);
-                p[5] = u(*groups);
-                self.push_rows(GROUP_NORM, ins, dst, rows, p, false)?;
+                let d = s[1] / groups * hw;
+                // Large spatial groups (e.g. 4 groups × 1M values in RealPLKSR): launching
+                // only `rows` workgroups leaves almost the entire GPU idle. Split each group
+                // across chunks (Chan's parallel variance), combine, then normalise in parallel.
+                if d >= 8192 {
+                    let chunks = (d / 8192).clamp(16, 128);
+                    let partial = self.alloc(value_bytes(&[rows, chunks, 3], DType::F32))?;
+                    let stats = self.alloc(value_bytes(&[rows, 2], DType::F32))?;
+                    let mut rp = [0u32; PARAM_WORDS];
+                    rp[0] = u(rows * chunks);
+                    rp[1] = u(d);
+                    rp[2] = u(chunks);
+                    self.push_rows(
+                        GROUP_NORM_REDUCE,
+                        vec![ins[0]],
+                        partial,
+                        rows * chunks,
+                        rp,
+                        false,
+                    )?;
+                    let mut cp = [0u32; PARAM_WORDS];
+                    cp[0] = u(rows);
+                    cp[1] = u(chunks);
+                    cp[2] = eps.to_bits();
+                    self.push_1d(
+                        GROUP_NORM_COMBINE,
+                        vec![(Bind::F32, Res::Slot(partial))],
+                        stats,
+                        rows,
+                        cp,
+                    )?;
+                    let mut ap = [0u32; PARAM_WORDS];
+                    ap[0] = u(n_out);
+                    ap[1] = u(d);
+                    ap[2] = u(hw);
+                    ap[3] = u(s[1]);
+                    let mut apply_ins = ins;
+                    apply_ins.push((Bind::F32, Res::Slot(stats)));
+                    self.push_1d(GROUP_NORM_APPLY, apply_ins, dst, n_out, ap)?;
+                    self.free.push(partial);
+                    self.free.push(stats);
+                } else {
+                    p[0] = u(rows);
+                    p[1] = u(d);
+                    p[2] = eps.to_bits();
+                    p[3] = u(hw);
+                    p[4] = u(s[1] / groups);
+                    p[5] = u(*groups);
+                    self.push_rows(GROUP_NORM, ins, dst, rows, p, false)?;
+                }
             }
             Op::ConvTranspose2d { stride, pad, act } => {
                 let (s, w) = (shape(0).to_vec(), shape(1).to_vec());
@@ -1543,6 +1648,7 @@ impl Planner<'_> {
             return Ok(());
         }
         let a_vec = (cg * kh * kw) % 4 == 0;
+        let b_vec = cp.stride[1] == 1 && ow.is_multiple_of(4);
         let mut kinds = kinds;
         let mut ins = ins;
         if a_vec {
@@ -1550,13 +1656,14 @@ impl Planner<'_> {
             kinds[1] = ins[1].0;
         }
         let mut defs = gemm_order(true, true);
-        defs.push_str(&conv_defs(bias, res, a_vec));
-        let src = if a_vec {
-            wide_source(self.f16, &kinds, &defs, true, false)
+        defs.push_str(&conv_defs(bias, res, a_vec, b_vec));
+        let tm = if a_vec || b_vec { tile_m(og) } else { TILE };
+        let src = if a_vec || b_vec {
+            wide_source_tm(self.f16, &kinds, &defs, a_vec, b_vec, tm)
         } else {
             source(self.f16, false, &kinds, false, &defs, false, GEMM)
         };
-        let groups = self.gemm_grid(og, pix, n * g)?;
+        let groups = self.gemm_grid_tm(og, pix, n * g, tm)?;
         self.push_gemm(src, ins, dst, groups, p, og * pix * cg * kh * kw * n * g);
         Ok(())
     }
@@ -2089,14 +2196,28 @@ impl GpuGraph {
             }
             bufs.push(enc.finish());
         }
-        // Up together (the GPU runs them back to back), then each one's finishing time.
+        // Pipeline at most two submissions in flight at once: keeps the GPU saturated with
+        // zero bubbles while preventing long graphs from piling seconds of compute onto a
+        // shared queue (which can stall window surface reconfiguration).
         let t0 = std::time::Instant::now();
-        let ids: Vec<wgpu::SubmissionIndex> = bufs.into_iter().map(|b| queue.submit([b])).collect();
-        let mut took = Vec::with_capacity(ids.len());
+        let mut took = Vec::with_capacity(bufs.len());
         let mut prev = t0;
-        for id in ids {
+        let mut iter = bufs.into_iter();
+        if let Some(first) = iter.next() {
+            let mut pending = queue.submit([first]);
+            for next in iter {
+                let after = queue.submit([next]);
+                ctx.poll(wgpu::PollType::Wait {
+                    submission_index: Some(pending),
+                    timeout: None,
+                })?;
+                let now = std::time::Instant::now();
+                took.push(now.duration_since(prev).as_secs_f64() * 1e3);
+                prev = now;
+                pending = after;
+            }
             ctx.poll(wgpu::PollType::Wait {
-                submission_index: Some(id),
+                submission_index: Some(pending),
                 timeout: None,
             })?;
             let now = std::time::Instant::now();

@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = تكبير بالذكاء الاصطناعي
-settings-ai-upscale-help = تكبير صورة أو إصلاح آثار الضغط عند الطلب فقط — لا يعمل تلقائيًا أثناء التصفح. اختر «تكبير الصورة…» على صورة مفتوحة لمعاينة النتيجة وحفظ نسخة، أو اختر التكبير بالذكاء الاصطناعي في التحويل والتصدير.
+settings-ai-upscale-help = تكبير صورة أو إصلاح الضغط عند الطلب عبر «تكبير الصورة…» أو التحويل أو التصدير. لا يعمل تلقائيًا.
 settings-ai-upscale-size = النموذج
 settings-ai-upscale-size-help = يناسب 4× Nomos WebPhoto معظم الصور. نموذج Real-ESRGAN General v3 صغير وسريع، ويحافظ 4× BHI DAT-2 على أدق التفاصيل الطبيعية.
 settings-ai-upscale-size-recommended = الافتراضي
@@ -36,3 +36,33 @@ upscale-save-failed = تعذّر حفظ النسخة المكبّرة: { $reason
 upscale-stop = إيقاف
 upscale-retry = إعادة المحاولة
 upscale-done = تم
+ai-network-off-title = الشبكة متوقفة
+ai-network-off-state = الشبكة متوقفة
+ai-open-privacy = فتح الخصوصية…
+upscale-progress-eta = جارٍ التكبير باستخدام { $model }… { $done } / { $total } · يتبقى نحو { $time }
+upscale-large-scaled = صورة كبيرة: { $sw } × { $sh } → { $w } × { $h }. قرّب لتكبير منطقة أصغر.
+upscale-large-same = صورة كبيرة: { $w } × { $h }. قرّب لتكبير منطقة أصغر.
+upscale-preview-center = { $tiles ->
+    [zero] معاينة الوسط (0 مربعات)
+    [one] معاينة الوسط (مربع واحد)
+    [two] معاينة الوسط (مربعان)
+    [few] معاينة الوسط ({ $tiles } مربعات)
+    [many] معاينة الوسط ({ $tiles } مربعاً)
+   *[other] معاينة الوسط ({ $tiles } مربع)
+}
+upscale-upscale-view = { $tiles ->
+    [zero] تكبير العرض (0 مربعات)
+    [one] تكبير العرض (مربع واحد)
+    [two] تكبير العرض (مربعان)
+    [few] تكبير العرض ({ $tiles } مربعات)
+    [many] تكبير العرض ({ $tiles } مربعاً)
+   *[other] تكبير العرض ({ $tiles } مربع)
+}
+upscale-full-image = { $tiles ->
+    [zero] الصورة كاملة (0 مربعات)
+    [one] الصورة كاملة (مربع واحد)
+    [two] الصورة كاملة (مربعان)
+    [few] الصورة كاملة ({ $tiles } مربعات)
+    [many] الصورة كاملة ({ $tiles } مربعاً)
+   *[other] الصورة كاملة ({ $tiles } مربع)
+}

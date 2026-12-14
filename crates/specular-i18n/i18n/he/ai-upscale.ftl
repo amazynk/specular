@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = הגדלה בבינה מלאכותית
-settings-ai-upscale-help = הגדלת תמונה או תיקון פגמי דחיסה לפי בקשה בלבד — אינו פועל אוטומטית בעת דפדוף. בחרו «הגדל תמונה…» בתמונה פתוחה כדי לצפות בתוצאה ולשמור עותק, או בחרו הגדלה בבינה מלאכותית בהמרה ובייצוא.
+settings-ai-upscale-help = הגדלת תמונה או תיקון דחיסה לפי בקשה דרך «הגדל תמונה…», המרה או ייצוא. אינו פועל אוטומטית.
 settings-ai-upscale-size = מודל
 settings-ai-upscale-size-help = 4× Nomos WebPhoto מתאים לרוב התמונות. Real-ESRGAN General v3 קטן ומהיר; 4× BHI DAT-2 משמר את המרקם הטבעי העדין ביותר.
 settings-ai-upscale-size-recommended = ברירת מחדל
@@ -36,3 +36,24 @@ upscale-save-failed = לא ניתן לשמור את העותק המוגדל: { $
 upscale-stop = עצור
 upscale-retry = נסה שוב
 upscale-done = סיום
+ai-network-off-title = הרשת כבויה
+ai-network-off-state = הרשת כבויה
+ai-open-privacy = פתח פרטיות…
+upscale-progress-eta = מגדיל באמצעות { $model }… { $done } / { $total } · נותרו כ־{ $time }
+upscale-large-scaled = תמונה גדולה: { $sw } × { $sh } → { $w } × { $h }. קרב תצוגה כדי להגדיל אזור קטן יותר.
+upscale-large-same = תמונה גדולה: { $w } × { $h }. קרב תצוגה כדי להגדיל אזור קטן יותר.
+upscale-preview-center = { $tiles ->
+    [one] תצוגה מקדימה במרכז (אריח אחד)
+    [two] תצוגה מקדימה במרכז (שני אריחים)
+   *[other] תצוגה מקדימה במרכז ({ $tiles } אריחים)
+}
+upscale-upscale-view = { $tiles ->
+    [one] הגדל תצוגה (אריח אחד)
+    [two] הגדל תצוגה (שני אריחים)
+   *[other] הגדל תצוגה ({ $tiles } אריחים)
+}
+upscale-full-image = { $tiles ->
+    [one] תמונה מלאה (אריח אחד)
+    [two] תמונה מלאה (שני אריחים)
+   *[other] תמונה מלאה ({ $tiles } אריחים)
+}

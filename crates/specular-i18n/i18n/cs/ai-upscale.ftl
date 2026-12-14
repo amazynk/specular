@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = Zvětšení AI
-settings-ai-upscale-help = Zvětší fotografii nebo opraví artefakty komprese na vyžádání — při prohlížení neběží automaticky. Na otevřené fotce zvolte Zvětšit obrázek… pro náhled a uložení kopie, nebo vyberte Zvětšení AI v Převodu a Exportu.
+settings-ai-upscale-help = Zvětší fotografii nebo opraví kompresi na vyžádání přes Zvětšit obrázek…, Převod nebo Export. Neběží automaticky.
 settings-ai-upscale-size = Model
 settings-ai-upscale-size-help = 4× Nomos WebPhoto vyhovuje většině fotografií. Real-ESRGAN General v3 je malý a rychlý; 4× BHI DAT-2 zachovává nejjemnější přirozenou strukturu.
 settings-ai-upscale-size-recommended = Výchozí
@@ -36,3 +36,27 @@ upscale-save-failed = Nepodařilo se uložit zvětšenou kopii: { $reason }
 upscale-stop = Zastavit
 upscale-retry = Zkusit znovu
 upscale-done = Hotovo
+ai-network-off-title = Síť je vypnutá
+ai-network-off-state = Síť vypnuta
+ai-open-privacy = Otevřít Soukromí…
+upscale-progress-eta = Zvětšování pomocí { $model }… { $done } / { $total } · zbývá asi { $time }
+upscale-large-scaled = Velký obrázek: { $sw } × { $sh } → { $w } × { $h }. Přibližte pro zvětšení menší oblasti.
+upscale-large-same = Velký obrázek: { $w } × { $h }. Přibližte pro zvětšení menší oblasti.
+upscale-preview-center = { $tiles ->
+    [one] Náhled středu (1 dlaždice)
+    [few] Náhled středu ({ $tiles } dlaždice)
+    [many] Náhled středu ({ $tiles } dlaždice)
+   *[other] Náhled středu ({ $tiles } dlaždic)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Zvětšit zobrazení (1 dlaždice)
+    [few] Zvětšit zobrazení ({ $tiles } dlaždice)
+    [many] Zvětšit zobrazení ({ $tiles } dlaždice)
+   *[other] Zvětšit zobrazení ({ $tiles } dlaždic)
+}
+upscale-full-image = { $tiles ->
+    [one] Celý obrázek (1 dlaždice)
+    [few] Celý obrázek ({ $tiles } dlaždice)
+    [many] Celý obrázek ({ $tiles } dlaždice)
+   *[other] Celý obrázek ({ $tiles } dlaždic)
+}

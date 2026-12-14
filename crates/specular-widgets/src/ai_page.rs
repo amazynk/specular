@@ -286,6 +286,8 @@ pub enum AiRowAction<'a> {
     AddonRemove(&'a str),
     /// Turn reading the text in this library's photos on or off.
     TextIndexing(bool),
+    /// Jump straight to Settings › Privacy › No network so the user can allow downloads.
+    OpenPrivacy,
 }
 
 const TIERS: [&str; 3] = ["small", "standard", "large"];
@@ -325,6 +327,7 @@ impl AiRowAction<'_> {
                 "off" => false,
                 _ => return None,
             }),
+            "privacy" => AiRowAction::OpenPrivacy,
             _ => return None,
         })
     }
@@ -362,6 +365,11 @@ fn addon_row(f: &AiFeatureRow, a: &AiAddon) -> PanelRow {
             installed.then(|| t!("ai-button", action = "download")),
             "addon-get",
         ),
+        AiRowState::NetworkOff => (
+            t!("ai-network-off-state"),
+            installed.then(|| t!("ai-open-privacy")),
+            "privacy",
+        ),
         _ => (
             t!("ai-state", state = "available"),
             installed.then(|| t!("ai-button", action = "download")),
@@ -371,9 +379,6 @@ fn addon_row(f: &AiFeatureRow, a: &AiAddon) -> PanelRow {
     let mut lines = Vec::new();
     if let AiRowState::Failed(why) = &a.state {
         lines.push(why.clone());
-    }
-    if a.state == AiRowState::NetworkOff {
-        lines.push(t!("network-off"));
     }
     if !installed && !matches!(a.state, AiRowState::Installed { .. }) {
         let feature = I18n::global().tr(&format!("settings-ai-{}", f.feature));
@@ -446,10 +451,10 @@ fn feature_row(f: &AiFeatureRow) -> PanelRow {
             "cancel",
         ),
         AiRowState::NetworkOff => (
-            t!("ai-state", state = "available"),
-            Some(t!("ai-button", action = "download")),
+            t!("ai-network-off-state"),
+            Some(t!("ai-open-privacy")),
             false,
-            "download",
+            "privacy",
         ),
         AiRowState::Failed(_) => (
             t!("ai-state", state = "failed"),
@@ -482,9 +487,6 @@ fn feature_row(f: &AiFeatureRow) -> PanelRow {
     if let AiRowState::Failed(why) = &f.state {
         lines.push(why.clone());
     }
-    if f.state == AiRowState::NetworkOff {
-        lines.push(t!("network-off"));
-    }
     // Where it runs is the page's one answer to "does it use my GPU": right under the
     // feature's name, before what the feature does.
     if matches!(f.state, AiRowState::Installed { .. })
@@ -501,12 +503,12 @@ fn feature_row(f: &AiFeatureRow) -> PanelRow {
         label: i18n.tr(&format!("settings-ai-{}", f.feature)),
         value,
         lines,
-        // Size and licence are what the user decides by: always shown (a coming feature's
-        // are on its models' lines).
+        // Keep the feature overview scannable: download size and licence only (no raw
+        // internal file manifest lists).
         detail: if f.state == AiRowState::Coming {
             String::new()
         } else {
-            specular_i18n::dot_join(&[size.as_str(), &f.licences, &f.models])
+            specular_i18n::dot_join(&[size.as_str(), &f.licences])
         },
         attention,
         button,
@@ -874,6 +876,19 @@ pub(crate) fn build(page: &AiPage) -> (SettingPanel, SettingStatus, Option<Setti
             label: t!("ai-state", state = "none"),
             ..Default::default()
         });
+    } else if page.features.iter().any(|r| {
+        r.state == AiRowState::NetworkOff
+            || r.addons.iter().any(|a| a.state == AiRowState::NetworkOff)
+    }) {
+        // One prominent notice at the top instead of repeating "Network is off" on every row.
+        pack.rows.push(PanelRow {
+            id: "privacy:open".into(),
+            label: t!("ai-network-off-title"),
+            lines: vec![t!("network-off")],
+            attention: true,
+            button: Some(t!("ai-open-privacy")),
+            ..Default::default()
+        });
     }
     for f in FEATURES {
         if let Some(r) = page.features.iter().find(|r| r.feature == f) {
@@ -934,10 +949,17 @@ impl Chrome {
         }
         for f in FEATURES {
             let row = page.features.iter().find(|r| r.feature == f);
-            // A feature being removed is no longer offered: its switch goes until it ends; one
-            // whose models are all still coming has none.
-            let shown =
-                row.is_some_and(|r| !matches!(r.state, AiRowState::Removing | AiRowState::Coming));
+            // Keep the page uncluttered: show per-feature switches and full model/add-on
+            // panels only for features that are installed, downloading, failed, or have a
+            // pending model question.
+            let shown = row.is_some_and(|r| {
+                matches!(
+                    r.state,
+                    AiRowState::Installed { .. }
+                        | AiRowState::Downloading { .. }
+                        | AiRowState::Failed(_)
+                ) || r.question.is_some()
+            });
             changed |= self.set_setting_hidden(setting_key(f), !shown);
             let Some(size) = size_key(f) else {
                 continue;
@@ -1090,7 +1112,7 @@ mod tests {
     /// models has no switch; grouping faces is turned on per library.
     #[test]
     fn models_show_names_data_and_host_and_coming_ones_wait() {
-        let mut f = sized("search", AiRowState::Available);
+        let mut f = sized("search", AiRowState::Installed { indexed: None });
         f.sizes[0].info = info(
             "SigLIP 2 B/32",
             "multilingual",
@@ -1229,12 +1251,16 @@ mod tests {
         let detail = plain(&p.rows[2].detail);
         assert!(detail.contains("88 MB"), "{detail}");
         assert!(p.rows[2].detail.contains("Apache-2.0"));
+        assert!(!detail.contains("people-model"), "no raw internal filenames: {detail}");
         assert!(p.rows[0].value.contains("25"), "{}", p.rows[0].value);
         assert!(p.rows[1].attention);
         assert_eq!(p.rows[1].lines[0], "hash mismatch");
         assert!(p.action.is_none(), "nothing installed: nothing to remove");
-        // Offered features get their switch (switching on installs them); others don't.
-        assert!(!ch.setting_hidden("ai.people"));
+        // Active features (downloading / failed) keep their switch; uninstalled ones stay
+        // compact in the pack list without duplicating switches below.
+        assert!(!ch.setting_hidden("ai.search"));
+        assert!(!ch.setting_hidden("ai.text"));
+        assert!(ch.setting_hidden("ai.people"));
         assert!(ch.setting_hidden("ai.culling"));
         // One size each: no size choice.
         for k in SIZES {
@@ -1283,7 +1309,7 @@ mod tests {
         });
         assert!(!ch.setting_hidden("ai.search"));
         assert!(!ch.setting_hidden(PEOPLE));
-        assert!(!ch.setting_hidden("ai.culling"), "offered");
+        assert!(ch.setting_hidden("ai.culling"), "uninstalled stays compact");
         assert!(ch.setting_hidden("ai.text"));
         let p = &ch.setting_panels[PACK];
         assert_eq!(
@@ -1517,14 +1543,16 @@ mod tests {
         assert!(crate::settings::choices("ai.search_size").is_none());
     }
 
-    /// Any feature that comes in more than one size gets the choice, not only Search.
+    /// Any installed feature that comes in more than one size gets the choice, not only Search;
+    /// uninstalled features hide their model panel until installed.
     #[test]
     fn every_multi_size_feature_gets_its_size_setting() {
         let mut ch = Chrome::new();
         ch.set_ai_page(&AiPage {
             features: vec![
-                sized("people", AiRowState::Available),
-                row("text", AiRowState::Available),
+                sized("people", AiRowState::Installed { indexed: None }),
+                row("text", AiRowState::Installed { indexed: None }),
+                sized("search", AiRowState::Available),
             ],
             people: Vec::new(),
             gpu: None,
@@ -1545,13 +1573,30 @@ mod tests {
         }
     }
 
-    /// Nothing installed: the size switching on would install has no button; the others
-    /// can be chosen, Large too (with its warning).
+    /// Nothing installed: `size_panel` marks the chosen size as not downloaded and offers the
+    /// others; while downloading, size buttons pause.
     #[test]
     fn nothing_installed_offers_every_other_size() {
         let mut search = sized("search", AiRowState::Available);
         search.chosen = Some("standard");
-        let r = rows(&search);
+        let panel_rows = |f: &AiFeatureRow| {
+            size_panel(f)
+                .rows
+                .into_iter()
+                .filter(|r| !r.id.starts_with("licence:"))
+                .map(|r| {
+                    let mut v = vec![
+                        r.id,
+                        plain(&r.value),
+                        plain(&r.detail),
+                        r.button.as_deref().map(plain).unwrap_or_default(),
+                    ];
+                    v.extend(r.lines.iter().map(|l| plain(l)));
+                    v
+                })
+                .collect::<Vec<_>>()
+        };
+        let r = panel_rows(&search);
         assert_eq!(
             r,
             [
@@ -1851,19 +1896,46 @@ mod tests {
         assert_eq!(cancel.button.as_deref(), Some("Cancel"));
         // Kept: the chosen size is marked, with its warning, and the way back is offered.
         search.question = None;
-        let r = rows(&search);
-        assert_eq!(r[3][0], "size:large");
-        assert_eq!(r[3][1], "Not downloaded");
+        let p = size_panel(&search);
+        assert_eq!(p.rows[0].id, "use:search:recommended");
+        assert_eq!(p.rows[3].id, "size:large");
+        assert_eq!(plain(&p.rows[3].value), "Not downloaded");
+        assert!(p.rows[3].attention);
+    }
+
+    /// When network is off, Local AI shows one prominent top notice with Open Privacy…, does
+    /// not repeat "Network is off" on every row, and replaces dead Download buttons with
+    /// Open Privacy….
+    #[test]
+    fn network_off_shows_single_top_banner_and_open_privacy_buttons() {
         let mut ch = Chrome::new();
         ch.set_ai_page(&AiPage {
-            features: vec![search],
-            people: Vec::new(),
-            gpu: None,
-            face_grouping: None,
-            text_indexing: None,
+            features: vec![
+                row("search", AiRowState::NetworkOff),
+                row("upscale", AiRowState::NetworkOff),
+            ],
+            ..AiPage::default()
         });
-        let p = &ch.setting_panels["ai.search_size"];
-        assert_eq!(p.rows[0].id, "use:search:recommended");
-        assert!(p.rows[3].attention);
+        let p = &ch.setting_panels[PACK];
+        assert_eq!(p.rows.len(), 3);
+        assert_eq!(p.rows[0].id, "privacy:open");
+        assert!(p.rows[0].attention);
+        assert_eq!(p.rows[0].button.as_deref(), Some("Open Privacy…"));
+        assert_eq!(
+            AiRowAction::parse(&p.rows[0].id),
+            Some(AiRowAction::OpenPrivacy)
+        );
+        for r in &p.rows[1..] {
+            assert_eq!(plain(&r.value), "Network off");
+            assert_eq!(r.button.as_deref(), Some("Open Privacy…"));
+            assert_eq!(AiRowAction::parse(&r.id), Some(AiRowAction::OpenPrivacy));
+            assert!(
+                r.lines.iter().all(|l| !l.contains("Privacy")),
+                "should not repeat network-off notice on every row: {:?}",
+                r.lines
+            );
+        }
+        assert!(ch.setting_hidden("ai.search"));
+        assert!(ch.setting_hidden("ai.upscale"));
     }
 }

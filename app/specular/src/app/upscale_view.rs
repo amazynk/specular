@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use specular_convert::{Format, Options, encode};
@@ -21,7 +21,7 @@ use specular_input::{Action, Group, Key, KeyCombo, NamedKey};
 use specular_theme::{Palette, metrics};
 use specular_widgets::{PaletteItem, accesskit};
 
-use super::ai::upscale::{self as ai_upscale, UpscaleOutput};
+use super::ai::upscale::{self as ai_upscale, UpscaleOutput, UpscalePlan};
 use super::markup::{Button, bar};
 use super::{App, items};
 use crate::loader::ImageId;
@@ -29,11 +29,174 @@ use crate::loader::ImageId;
 const A11Y_BASE: u64 = 0x7700_0000_0000_0000;
 /// Logical-px half-width of the grab zone around the split divider line.
 const SPLIT_GRAB: f32 = 14.0;
+/// Images requiring more tiles than this open with a fast region-preview choice instead of
+/// immediately launching a multi-minute full-image run.
+const AUTO_RUN_MAX_TILES: usize = 64;
+
+/// Integer pixel rectangle inside the upright full-resolution source image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Region {
+    fn full(w: u32, h: u32) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            w: w.max(1),
+            h: h.max(1),
+        }
+    }
+
+    fn is_full(self, fw: u32, fh: u32) -> bool {
+        self.x == 0 && self.y == 0 && self.w == fw.max(1) && self.h == fh.max(1)
+    }
+
+    fn clamp_to(self, fw: u32, fh: u32) -> Self {
+        let fw = fw.max(1);
+        let fh = fh.max(1);
+        let x = self.x.min(fw - 1);
+        let y = self.y.min(fh - 1);
+        let w = self.w.max(1).min(fw - x);
+        let h = self.h.max(1).min(fh - y);
+        Self { x, y, w, h }
+    }
+
+    fn normalized(self, fw: u32, fh: u32) -> [f32; 4] {
+        let fw = fw.max(1) as f32;
+        let fh = fh.max(1) as f32;
+        [
+            self.x as f32 / fw,
+            self.y as f32 / fh,
+            (self.x + self.w) as f32 / fw,
+            (self.y + self.h) as f32 / fh,
+        ]
+    }
+}
+
+/// Candidate sub-region offered for fast preview on large images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RegionChoice {
+    region: Region,
+    tiles: usize,
+    /// `true` when matching the user's zoomed viewport; `false` for a centered preview patch.
+    is_view: bool,
+}
+
+/// Picks either the user's zoomed viewport (when `< 85%` of the image area is visible and it
+/// uses fewer tiles than the whole photo) or a centered `4×4`-tile preview patch.
+fn choose_region(
+    vis: (f32, f32, f32, f32),
+    disp: (f32, f32),
+    full_dims: (u32, u32),
+    plan: &UpscalePlan,
+) -> Option<RegionChoice> {
+    let (fw, fh) = (full_dims.0.max(1), full_dims.1.max(1));
+    let (dw, dh) = (disp.0.max(1.0), disp.1.max(1.0));
+    let x0 = ((vis.0 / dw).clamp(0.0, 1.0) * fw as f32).floor() as u32;
+    let y0 = ((vis.1 / dh).clamp(0.0, 1.0) * fh as f32).floor() as u32;
+    let x1 = ((vis.2 / dw).clamp(0.0, 1.0) * fw as f32).ceil() as u32;
+    let y1 = ((vis.3 / dh).clamp(0.0, 1.0) * fh as f32).ceil() as u32;
+    let x0 = x0.min(fw - 1);
+    let y0 = y0.min(fh - 1);
+    let vw = x1.saturating_sub(x0).max(1).min(fw - x0);
+    let vh = y1.saturating_sub(y0).max(1).min(fh - y0);
+    let vis_region = Region {
+        x: x0,
+        y: y0,
+        w: vw,
+        h: vh,
+    };
+    let vis_area = u64::from(vw) * u64::from(vh);
+    let full_area = u64::from(fw) * u64::from(fh);
+    let vis_tiles = plan.tiles_for(vw, vh);
+    if vis_area * 100 < full_area * 85 && vis_tiles < plan.total_tiles {
+        return Some(RegionChoice {
+            region: vis_region,
+            tiles: vis_tiles,
+            is_view: true,
+        });
+    }
+    let side = plan.tile_stride.saturating_mul(4).clamp(512, 1792);
+    let cw = fw.min(side);
+    let ch = fh.min(side);
+    let center = Region {
+        x: (fw - cw) / 2,
+        y: (fh - ch) / 2,
+        w: cw,
+        h: ch,
+    };
+    let center_tiles = plan.tiles_for(cw, ch);
+    (center_tiles < plan.total_tiles).then_some(RegionChoice {
+        region: center,
+        tiles: center_tiles,
+        is_view: false,
+    })
+}
+
+fn regions_similar(a: Region, b: Region) -> bool {
+    a.x.abs_diff(b.x) <= 16
+        && a.y.abs_diff(b.y) <= 16
+        && a.w.abs_diff(b.w) <= 32
+        && a.h.abs_diff(b.h) <= 32
+}
+
+/// Estimates remaining upscale time from steady-state tile completions since `first_done`.
+fn remaining_eta(
+    done: usize,
+    total: usize,
+    first_done: usize,
+    elapsed_since_first: Duration,
+) -> Option<Duration> {
+    if done <= first_done || done >= total {
+        return None;
+    }
+    let elapsed = elapsed_since_first.as_secs_f64();
+    if !elapsed.is_finite() || elapsed <= 0.0 {
+        return None;
+    }
+    let secs = (elapsed / (done - first_done) as f64) * (total - done) as f64;
+    if !secs.is_finite() || secs <= 0.0 {
+        return None;
+    }
+    Some(Duration::from_secs_f64(secs))
+}
+
+/// Extracts an integer pixel rectangle from a tightly packed RGBA8 buffer.
+fn crop_rgba(rgba: &[u8], full_w: u32, full_h: u32, r: Region) -> Vec<u8> {
+    let r = r.clamp_to(full_w, full_h);
+    let rw = r.w as usize;
+    let rh = r.h as usize;
+    let fw = full_w as usize;
+    let mut out = vec![0u8; rw * rh * 4];
+    for y in 0..rh {
+        let src_start = ((r.y as usize + y) * fw + r.x as usize) * 4;
+        let dst_start = y * rw * 4;
+        out[dst_start..dst_start + rw * 4].copy_from_slice(&rgba[src_start..src_start + rw * 4]);
+    }
+    out
+}
+
+/// Maps normalized `[x0, y0, x1, y1]` inside `pic` to logical screen coordinates.
+fn sub_rect(pic: Rect, norm: [f32; 4]) -> Rect {
+    Rect::new(
+        pic.x + pic.w * norm[0],
+        pic.y + pic.h * norm[1],
+        pic.w * (norm[2] - norm[0]),
+        pic.h * (norm[3] - norm[1]),
+    )
+}
 
 /// What a click or screen reader hits on the upscale bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hit {
     Model,
+    RunRegion,
+    RunFull,
     Before,
     Split,
     Save,
@@ -49,11 +212,20 @@ pub(super) struct UpscaleView {
     pub model_count: usize,
     pub running: bool,
     pub ready: bool,
+    pub choose: bool,
     pub saving: bool,
     pub failed: bool,
     pub before: bool,
     pub split: bool,
     pub split_at: f32,
+    /// Normalized `[x0, y0, x1, y1]` within `pic` when displaying a cropped upscaled patch.
+    pub overlay: Option<[f32; 4]>,
+    /// Normalized `[x0, y0, x1, y1]` preview guide box on the image (for "Preview center").
+    pub guide: Option<[f32; 4]>,
+    /// `(tiles, is_view)` for `Hit::RunRegion` (`is_view`: zoomed viewport vs centered patch).
+    pub region_choice: Option<(usize, bool)>,
+    /// Full-image tile count for `Hit::RunFull`.
+    pub full_tiles: Option<usize>,
     pub status: String,
     pub focus: Option<usize>,
 }
@@ -67,7 +239,24 @@ impl UpscaleView {
         if self.running {
             v.push(Hit::Stop);
         } else if self.ready {
-            v.extend([Hit::Before, Hit::Split, Hit::Save, Hit::Done]);
+            v.extend([Hit::Before, Hit::Split]);
+            if self.overlay.is_some() {
+                if self.region_choice.is_some_and(|(_, is_view)| is_view) {
+                    v.push(Hit::RunRegion);
+                }
+                if self.full_tiles.is_some() {
+                    v.push(Hit::RunFull);
+                }
+            }
+            v.extend([Hit::Save, Hit::Done]);
+        } else if self.choose {
+            if self.region_choice.is_some() {
+                v.push(Hit::RunRegion);
+            }
+            if self.full_tiles.is_some() {
+                v.push(Hit::RunFull);
+            }
+            v.push(Hit::Done);
         } else {
             if self.failed {
                 v.push(Hit::Retry);
@@ -80,6 +269,8 @@ impl UpscaleView {
     pub fn enabled(&self, h: Hit) -> bool {
         match h {
             Hit::Model => !self.saving && self.model_count > 1,
+            Hit::RunRegion => !self.running && !self.saving && self.region_choice.is_some(),
+            Hit::RunFull => !self.running && !self.saving && self.full_tiles.is_some(),
             Hit::Before | Hit::Split => self.ready && !self.running,
             Hit::Save => self.ready && !self.running && !self.saving,
             Hit::Stop => self.running,
@@ -91,6 +282,15 @@ impl UpscaleView {
     pub fn label(&self, h: Hit) -> String {
         match h {
             Hit::Model => self.model_name.clone(),
+            Hit::RunRegion => match self.region_choice {
+                Some((tiles, true)) => t!("upscale-upscale-view", tiles = tiles as i64),
+                Some((tiles, false)) => t!("upscale-preview-center", tiles = tiles as i64),
+                None => String::new(),
+            },
+            Hit::RunFull => t!(
+                "upscale-full-image",
+                tiles = self.full_tiles.unwrap_or(1) as i64
+            ),
             Hit::Before => t!("upscale-before-after"),
             Hit::Split => t!("upscale-split"),
             Hit::Save => t!("upscale-save"),
@@ -165,9 +365,10 @@ pub(super) fn draw(
     ts: f32,
 ) -> Drawn {
     let g = ts.max(1.0);
-    let visible_pic = area.intersect(&pic);
-    let split_bounds = if visible_pic.w > 1.0 && visible_pic.h > 1.0 {
-        visible_pic
+    let dst = v.overlay.map_or(pic, |norm| sub_rect(pic, norm));
+    let visible_dst = area.intersect(&dst);
+    let split_bounds = if visible_dst.w > 1.0 && visible_dst.h > 1.0 {
+        visible_dst
     } else {
         area
     };
@@ -190,10 +391,27 @@ pub(super) fn draw(
         };
         if clip.w > 0.0 && clip.h > 0.0 {
             dl.push_clip(clip);
-            dl.rect(pic, 0.0, pal.canvas);
-            dl.image(pic, [0.0, 0.0, 1.0, 1.0], tex_id, 0.0);
+            dl.rect(dst, 0.0, pal.canvas);
+            dl.image(dst, [0.0, 0.0, 1.0, 1.0], tex_id, 0.0);
             dl.pop_clip();
         }
+    }
+
+    // Frame a cropped upscaled patch (when ready) or the center preview guide (when choosing).
+    let frame_rect = if v.ready && v.overlay.is_some() {
+        Some(dst)
+    } else if v.choose {
+        v.guide.map(|norm| sub_rect(pic, norm))
+    } else {
+        None
+    };
+    if let Some(fr) = frame_rect
+        && fr.w > 2.0
+        && fr.h > 2.0
+    {
+        dl.push_clip(area);
+        dl.stroke_rect(fr, 0.0, pal.accent.with_alpha(0.75), 1.5);
+        dl.pop_clip();
     }
 
     let focus = v.focus.and_then(|i| v.focusables().get(i).copied());
@@ -205,7 +423,8 @@ pub(super) fn draw(
             enabled: v.enabled(*h),
             active: (*h == Hit::Before && v.before)
                 || (*h == Hit::Split && v.split && !v.before)
-                || *h == Hit::Done,
+                || (*h == Hit::RunRegion && v.choose)
+                || (*h == Hit::Done && !v.choose),
             focused: focus == Some(*h),
         })
         .collect();
@@ -292,6 +511,8 @@ fn node(h: Hit) -> u64 {
         Hit::Stop => 5,
         Hit::Retry => 6,
         Hit::Done => 7,
+        Hit::RunRegion => 8,
+        Hit::RunFull => 9,
     }
 }
 
@@ -361,10 +582,11 @@ struct SourceRgba {
     rgba: Vec<u8>,
 }
 
-/// Completed full-resolution upscaled image kept in RAM for live preview and Save copy….
+/// Completed upscaled image (full photo or cropped region) kept in RAM for live preview and Save copy….
 struct UpscaledImage {
-    src_w: u32,
-    src_h: u32,
+    region: Region,
+    full_w: u32,
+    full_h: u32,
     w: u32,
     h: u32,
     rgba: Arc<Vec<u8>>,
@@ -373,12 +595,21 @@ struct UpscaledImage {
     elapsed: Duration,
 }
 
+impl UpscaledImage {
+    fn is_crop(&self) -> bool {
+        !self.region.is_full(self.full_w, self.full_h)
+    }
+}
+
 /// An in-flight upscale job on `"ai-upscale-view"`.
 struct Running {
     job_id: u64,
     cancel: CancelToken,
     progress: Arc<(AtomicUsize, AtomicUsize)>,
     shown_progress: (usize, usize),
+    /// `(timestamp, done_count)` recorded on the first completed tile, excluding decode and
+    /// model-load time from the steady-state ETA.
+    first_tile: Option<(Instant, usize)>,
 }
 
 /// Active viewer upscale session.
@@ -386,11 +617,15 @@ pub(super) struct Session {
     image_id: ImageId,
     path: PathBuf,
     orient: Orientation,
+    full_dims: (u32, u32),
     decode_session: Arc<dyn DecodeSession>,
     source: Option<Arc<SourceRgba>>,
     /// Installed `(manifest_id, display_name)` pairs.
     models: Vec<(String, String)>,
     model_idx: usize,
+    /// Header-only cost plan for the currently selected model on `full_dims`.
+    plan: Option<UpscalePlan>,
+    last_region: Region,
     running: Option<Running>,
     result: Option<UpscaledImage>,
     needs_upload: bool,
@@ -404,9 +639,18 @@ pub(super) struct Session {
     drawn: Drawn,
 }
 
+impl Session {
+    fn is_large(&self) -> bool {
+        self.plan
+            .as_ref()
+            .is_some_and(|p| p.total_tiles > AUTO_RUN_MAX_TILES)
+    }
+}
+
 enum Done {
     Upscaled {
         job_id: u64,
+        region: Region,
         source: Option<Arc<SourceRgba>>,
         result: Result<Option<UpscaleOutput>, String>,
     },
@@ -580,14 +824,19 @@ fn fit_texture_limit(rgba: &[u8], w: u32, h: u32, max_dim: u32) -> (u32, u32, Co
     (tw, th, Cow::Owned(out))
 }
 
-/// Default filename offered in Save copy… (`photo.jpg` → `photo-upscaled.png`).
-fn default_save_name(path: &Path) -> String {
+/// Default filename offered in Save copy… (`photo.jpg` → `photo-upscaled.png` or
+/// `photo-upscaled-crop.png`).
+fn default_save_name(path: &Path, is_crop: bool) -> String {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("image");
-    format!("{stem}-upscaled.png")
+    if is_crop {
+        format!("{stem}-upscaled-crop.png")
+    } else {
+        format!("{stem}-upscaled.png")
+    }
 }
 
 /// Sibling `.part` path written first and atomically renamed into `out`.
@@ -682,6 +931,14 @@ impl App {
         };
         let path = img.path.clone();
         let orient = img.orient.unwrap_or(Orientation::NORMAL);
+        let full_dims = img
+            .info
+            .as_ref()
+            .map(|i| orient.display_size(i.width, i.height))
+            .unwrap_or_else(|| {
+                let (dw, dh) = self.view.display_size();
+                (dw.round().max(1.0) as u32, dh.round().max(1.0) as u32)
+            });
 
         let models = ai_upscale::model_options();
         if models.is_empty() {
@@ -702,16 +959,29 @@ impl App {
             return;
         }
 
+        let plan = ai_upscale::plan_info(
+            models.first().map(|(id, _)| id.as_str()),
+            full_dims.0,
+            full_dims.1,
+        );
+        let full_region = Region::full(full_dims.0, full_dims.1);
+        let auto_start = plan
+            .as_ref()
+            .is_none_or(|p| p.total_tiles <= AUTO_RUN_MAX_TILES);
+
         // Keep viewer tools mutually exclusive.
         self.sheets_close();
         self.upscale.open = Some(Session {
             image_id: id,
             path,
             orient,
+            full_dims,
             decode_session,
             source: None,
             models,
             model_idx: 0,
+            plan,
+            last_region: full_region,
             running: None,
             result: None,
             needs_upload: false,
@@ -724,7 +994,11 @@ impl App {
             focus: None,
             drawn: Drawn::default(),
         });
-        self.upscale_start();
+        if auto_start {
+            self.upscale_start(full_region);
+        } else {
+            self.redraw = true;
+        }
     }
 
     /// Handles the missing-model palette entry ("Open Local AI settings…").
@@ -751,8 +1025,8 @@ impl App {
         self.redraw = true;
     }
 
-    /// Starts (or restarts) upscaling the open image with the currently selected model.
-    fn upscale_start(&mut self) {
+    /// Starts (or restarts) upscaling `requested_region` of the open image with the selected model.
+    fn upscale_start(&mut self, requested_region: Region) {
         let Some(o) = self.upscale.open.as_mut() else {
             return;
         };
@@ -760,6 +1034,8 @@ impl App {
             prev.cancel.cancel();
         }
         o.error = None;
+        o.focus = None;
+        o.last_region = requested_region;
         self.upscale.next_job += 1;
         let job_id = self.upscale.next_job;
         let cancel = CancelToken::new();
@@ -769,6 +1045,7 @@ impl App {
             cancel: cancel.clone(),
             progress: progress.clone(),
             shown_progress: (0, 0),
+            first_tile: None,
         });
 
         let model_id = o
@@ -788,15 +1065,39 @@ impl App {
 
         self.loader.background("ai-upscale-view", move |l| {
             let wake = l.waker();
-            let (source, result) = match cached_source {
-                Some(src) => {
+            let decoded: Result<Option<Arc<SourceRgba>>, String> = match cached_source {
+                Some(src) => Ok(Some(src)),
+                None => match decode_session
+                    .decode(&DecodeRequest::full(1), &cancel)
+                    .map_err(|e| crate::error_text::reason(&e))
+                {
+                    Ok(_) if cancel.is_cancelled() => Ok(None),
+                    Ok(raster) => {
+                        let (w, h, rgba) = crate::clipboard::oriented_rgba(&raster, orient);
+                        Ok(Some(Arc::new(SourceRgba {
+                            w: w as u32,
+                            h: h as u32,
+                            rgba,
+                        })))
+                    }
+                    Err(e) => Err(e),
+                },
+            };
+            let (source, actual_region, result) = match decoded {
+                Ok(Some(src)) => {
+                    let actual = requested_region.clamp_to(src.w, src.h);
+                    let pixels: Cow<'_, [u8]> = if actual.is_full(src.w, src.h) {
+                        Cow::Borrowed(&src.rgba)
+                    } else {
+                        Cow::Owned(crop_rgba(&src.rgba, src.w, src.h, actual))
+                    };
                     let r = ai_upscale::upscale_once(
                         Some(&model_id),
                         gpu,
                         threads,
-                        &src.rgba,
-                        src.w,
-                        src.h,
+                        &pixels,
+                        actual.w,
+                        actual.h,
                         &cancel,
                         |done, total| {
                             progress.0.store(done, Ordering::Relaxed);
@@ -804,41 +1105,14 @@ impl App {
                             wake();
                         },
                     );
-                    (Some(src), r)
+                    (Some(src), actual, r)
                 }
-                None => match decode_session
-                    .decode(&DecodeRequest::full(1), &cancel)
-                    .map_err(|e| crate::error_text::reason(&e))
-                {
-                    Ok(_) if cancel.is_cancelled() => (None, Ok(None)),
-                    Ok(raster) => {
-                        let (w, h, rgba) = crate::clipboard::oriented_rgba(&raster, orient);
-                        let src = Arc::new(SourceRgba {
-                            w: w as u32,
-                            h: h as u32,
-                            rgba,
-                        });
-                        let r = ai_upscale::upscale_once(
-                            Some(&model_id),
-                            gpu,
-                            threads,
-                            &src.rgba,
-                            src.w,
-                            src.h,
-                            &cancel,
-                            |done, total| {
-                                progress.0.store(done, Ordering::Relaxed);
-                                progress.1.store(total, Ordering::Relaxed);
-                                wake();
-                            },
-                        );
-                        (Some(src), r)
-                    }
-                    Err(e) => (None, Err(e)),
-                },
+                Ok(None) => (None, requested_region, Ok(None)),
+                Err(e) => (None, requested_region, Err(e)),
             };
             let _ = tx.send(Done::Upscaled {
                 job_id,
+                region: actual_region,
                 source,
                 result,
             });
@@ -861,7 +1135,7 @@ impl App {
         o.saving = true;
         let rgba = res.rgba.clone();
         let (w, h) = (res.w, res.h);
-        let name = default_save_name(&o.path);
+        let name = default_save_name(&o.path, res.is_crop());
         let dir = o.path.parent().map(Path::to_path_buf);
         let title = t!("upscale-save-title");
         let tx = self.upscale.tx.clone();
@@ -925,6 +1199,7 @@ impl App {
             match done {
                 Done::Upscaled {
                     job_id,
+                    region,
                     source,
                     result,
                 } => {
@@ -934,6 +1209,12 @@ impl App {
                     if let Some(src) = source
                         && o.source.is_none()
                     {
+                        o.full_dims = (src.w, src.h);
+                        if let Some(p) = o.plan.as_mut() {
+                            p.total_tiles = p.tiles_for(src.w, src.h);
+                            p.out_w = src.w.saturating_mul(p.scale);
+                            p.out_h = src.h.saturating_mul(p.scale);
+                        }
                         o.source = Some(src);
                     }
                     if o.running.as_ref().is_none_or(|r| r.job_id != job_id) {
@@ -942,13 +1223,12 @@ impl App {
                     o.running = None;
                     match result {
                         Ok(Some(out)) => {
-                            let (src_w, src_h) = o
-                                .source
-                                .as_ref()
-                                .map_or((out.width / out.scale.max(1), out.height / out.scale.max(1)), |s| (s.w, s.h));
+                            let (full_w, full_h) =
+                                o.source.as_ref().map_or(o.full_dims, |s| (s.w, s.h));
                             o.result = Some(UpscaledImage {
-                                src_w,
-                                src_h,
+                                region,
+                                full_w,
+                                full_h,
                                 w: out.width,
                                 h: out.height,
                                 rgba: Arc::new(out.rgba),
@@ -959,6 +1239,7 @@ impl App {
                             o.needs_upload = true;
                             o.error = None;
                             o.before = false;
+                            o.focus = None;
                             announce = self.upscale_view().map(|v| v.status);
                         }
                         Ok(None) => {
@@ -966,6 +1247,7 @@ impl App {
                         }
                         Err(e) => {
                             o.error = Some(e);
+                            o.focus = None;
                             announce = self.upscale_view().map(|v| v.status);
                         }
                     }
@@ -1002,6 +1284,9 @@ impl App {
                 run.progress.1.load(Ordering::Relaxed),
             );
             if cur != run.shown_progress {
+                if run.first_tile.is_none() && cur.0 > 0 {
+                    run.first_tile = Some((Instant::now(), cur.0));
+                }
                 run.shown_progress = cur;
                 self.redraw = true;
             }
@@ -1033,17 +1318,66 @@ impl App {
             .get(o.model_idx)
             .map(|(_, name)| name.clone())
             .unwrap_or_default();
+        let vis = self.view.visible_display();
+        let disp = self.view.display_size();
+        let raw_choice = o
+            .plan
+            .as_ref()
+            .and_then(|p| choose_region(vis, disp, o.full_dims, p));
+        let choose = o.running.is_none() && o.result.is_none() && o.error.is_none();
+        let region_choice = if choose {
+            raw_choice.map(|c| (c.tiles, c.is_view))
+        } else if let Some(res) = &o.result
+            && res.is_crop()
+        {
+            raw_choice
+                .filter(|c| c.is_view && !regions_similar(c.region, res.region))
+                .map(|c| (c.tiles, true))
+        } else {
+            None
+        };
+        let guide = if choose {
+            raw_choice
+                .filter(|c| !c.is_view)
+                .map(|c| c.region.normalized(o.full_dims.0, o.full_dims.1))
+        } else {
+            None
+        };
+        let overlay = o
+            .result
+            .as_ref()
+            .filter(|res| res.is_crop())
+            .map(|res| res.region.normalized(res.full_w, res.full_h));
+        let full_tiles = if choose || overlay.is_some() {
+            o.plan.as_ref().map(|p| p.total_tiles)
+        } else {
+            None
+        };
         let status = if o.saving {
             t!("upscale-saving")
         } else if let Some(run) = &o.running {
             let (done, total) = run.shown_progress;
             if total > 0 {
-                t!(
-                    "upscale-progress",
-                    model = active_name.clone(),
-                    done = loc.integer(done.min(total) as i64),
-                    total = loc.integer(total as i64)
-                )
+                let done_clamped = done.min(total);
+                let eta = run.first_tile.and_then(|(at, first_done)| {
+                    remaining_eta(done_clamped, total, first_done, at.elapsed())
+                });
+                if let Some(left) = eta {
+                    t!(
+                        "upscale-progress-eta",
+                        model = active_name.clone(),
+                        done = loc.integer(done_clamped as i64),
+                        total = loc.integer(total as i64),
+                        time = super::convert::eta_text(left)
+                    )
+                } else {
+                    t!(
+                        "upscale-progress",
+                        model = active_name.clone(),
+                        done = loc.integer(done_clamped as i64),
+                        total = loc.integer(total as i64)
+                    )
+                }
             } else {
                 t!("upscale-loading", model = active_name.clone())
             }
@@ -1056,12 +1390,12 @@ impl App {
                 t!("paths-engine-cpu")
             };
             let seconds = specular_i18n::fixed(res.elapsed.as_secs_f64(), 1);
-            if res.w != res.src_w || res.h != res.src_h {
+            if res.w != res.region.w || res.h != res.region.h {
                 t!(
                     "upscale-ready-scaled",
                     model = res.model_name.clone(),
-                    sw = loc.integer(i64::from(res.src_w)),
-                    sh = loc.integer(i64::from(res.src_h)),
+                    sw = loc.integer(i64::from(res.region.w)),
+                    sh = loc.integer(i64::from(res.region.h)),
                     w = loc.integer(i64::from(res.w)),
                     h = loc.integer(i64::from(res.h)),
                     seconds = seconds,
@@ -1077,6 +1411,22 @@ impl App {
                     engine = engine
                 )
             }
+        } else if let Some(plan) = &o.plan {
+            if plan.out_w != o.full_dims.0 || plan.out_h != o.full_dims.1 {
+                t!(
+                    "upscale-large-scaled",
+                    sw = loc.integer(i64::from(o.full_dims.0)),
+                    sh = loc.integer(i64::from(o.full_dims.1)),
+                    w = loc.integer(i64::from(plan.out_w)),
+                    h = loc.integer(i64::from(plan.out_h))
+                )
+            } else {
+                t!(
+                    "upscale-large-same",
+                    w = loc.integer(i64::from(o.full_dims.0)),
+                    h = loc.integer(i64::from(o.full_dims.1))
+                )
+            }
         } else {
             String::new()
         };
@@ -1085,11 +1435,16 @@ impl App {
             model_count: o.models.len(),
             running: o.running.is_some(),
             ready: o.result.is_some(),
+            choose,
             saving: o.saving,
             failed: o.error.is_some(),
             before: o.before,
             split: o.split,
             split_at: o.split_at,
+            overlay,
+            guide,
+            region_choice,
+            full_tiles,
             status,
             focus: o.focus,
         })
@@ -1098,11 +1453,51 @@ impl App {
     fn upscale_hit(&mut self, h: Hit) {
         match h {
             Hit::Model => {
-                if let Some(o) = self.upscale.open.as_mut()
-                    && o.models.len() > 1
-                {
+                let next = self.upscale.open.as_mut().and_then(|o| {
+                    if o.models.len() <= 1 {
+                        return None;
+                    }
                     o.model_idx = (o.model_idx + 1) % o.models.len();
-                    self.upscale_start();
+                    let id = o.models[o.model_idx].0.clone();
+                    o.plan = ai_upscale::plan_info(Some(&id), o.full_dims.0, o.full_dims.1);
+                    let was_choosing =
+                        o.running.is_none() && o.result.is_none() && o.error.is_none();
+                    if was_choosing && o.is_large() {
+                        None
+                    } else if was_choosing {
+                        Some(Region::full(o.full_dims.0, o.full_dims.1))
+                    } else if let Some(res) = &o.result
+                        && o.running.is_none()
+                    {
+                        Some(res.region)
+                    } else {
+                        Some(o.last_region)
+                    }
+                });
+                if let Some(region) = next {
+                    self.upscale_start(region);
+                }
+            }
+            Hit::RunRegion => {
+                let vis = self.view.visible_display();
+                let disp = self.view.display_size();
+                let region = self
+                    .upscale
+                    .open
+                    .as_ref()
+                    .and_then(|o| {
+                        o.plan
+                            .as_ref()
+                            .and_then(|p| choose_region(vis, disp, o.full_dims, p))
+                    })
+                    .map(|c| c.region);
+                if let Some(r) = region {
+                    self.upscale_start(r);
+                }
+            }
+            Hit::RunFull => {
+                if let Some(dims) = self.upscale.open.as_ref().map(|o| o.full_dims) {
+                    self.upscale_start(Region::full(dims.0, dims.1));
                 }
             }
             Hit::Before => {
@@ -1132,18 +1527,23 @@ impl App {
                     .upscale
                     .open
                     .as_ref()
-                    .is_some_and(|o| o.result.is_some());
+                    .is_some_and(|o| o.result.is_some() || o.is_large());
                 if keep {
-                    if let Some(o) = self.upscale.open.as_mut()
-                        && let Some(run) = o.running.take()
-                    {
-                        run.cancel.cancel();
+                    if let Some(o) = self.upscale.open.as_mut() {
+                        if let Some(run) = o.running.take() {
+                            run.cancel.cancel();
+                        }
+                        o.focus = None;
                     }
                 } else {
                     self.upscale_close();
                 }
             }
-            Hit::Retry => self.upscale_start(),
+            Hit::Retry => {
+                if let Some(region) = self.upscale.open.as_ref().map(|o| o.last_region) {
+                    self.upscale_start(region);
+                }
+            }
             Hit::Done => self.upscale_close(),
         }
         self.redraw = true;
@@ -1198,6 +1598,11 @@ impl App {
                 {
                     self.upscale_hit(h);
                 }
+            }
+            Key::Named(NamedKey::Enter)
+                if v.choose && focus.is_none() && v.enabled(Hit::RunRegion) =>
+            {
+                self.upscale_hit(Hit::RunRegion);
             }
             Key::Char('\\') if !mods.ctrl && !mods.alt && !mods.meta && v.enabled(Hit::Before) => {
                 self.upscale_hit(Hit::Before);
@@ -1349,12 +1754,39 @@ mod tests {
             model_count: 2,
             running: false,
             ready: true,
+            choose: false,
             saving: false,
             failed: false,
             before: false,
             split: true,
             split_at: 0.5,
+            overlay: None,
+            guide: None,
+            region_choice: None,
+            full_tiles: None,
             status: "1,200 × 800 → 4,800 × 3,200 · 2.4 s (GPU)".into(),
+            focus: None,
+        }
+    }
+
+    fn sample_choose_view() -> UpscaleView {
+        UpscaleView {
+            model_name: "4× Nomos WebPhoto".into(),
+            model_count: 2,
+            running: false,
+            ready: false,
+            choose: true,
+            saving: false,
+            failed: false,
+            before: false,
+            split: false,
+            split_at: 0.5,
+            overlay: None,
+            guide: Some([0.45, 0.41, 0.55, 0.59]),
+            region_choice: Some((16, false)),
+            full_tiles: Some(943),
+            status: "Large image: 7,728 × 4,347 → 30,912 × 17,388. Zoom in to upscale a smaller area."
+                .into(),
             focus: None,
         }
     }
@@ -1371,6 +1803,31 @@ mod tests {
             v.focusables(),
             vec![Hit::Before, Hit::Split, Hit::Save, Hit::Done]
         );
+        // Cropped ready state offers Full image (and Upscale view when moved to a new viewport).
+        v.overlay = Some([0.4, 0.4, 0.6, 0.6]);
+        v.full_tiles = Some(943);
+        assert_eq!(
+            v.focusables(),
+            vec![
+                Hit::Before,
+                Hit::Split,
+                Hit::RunFull,
+                Hit::Save,
+                Hit::Done
+            ]
+        );
+        v.region_choice = Some((12, true));
+        assert_eq!(
+            v.focusables(),
+            vec![
+                Hit::Before,
+                Hit::Split,
+                Hit::RunRegion,
+                Hit::RunFull,
+                Hit::Save,
+                Hit::Done
+            ]
+        );
         v.running = true;
         assert_eq!(v.focusables(), vec![Hit::Stop]);
         v.model_count = 2;
@@ -1379,6 +1836,92 @@ mod tests {
         v.ready = false;
         v.failed = true;
         assert_eq!(v.focusables(), vec![Hit::Model, Hit::Retry, Hit::Done]);
+
+        let choose = sample_choose_view();
+        assert_eq!(
+            choose.focusables(),
+            vec![Hit::Model, Hit::RunRegion, Hit::RunFull, Hit::Done]
+        );
+    }
+
+    #[test]
+    fn remaining_eta_excludes_first_tile_and_bounds_edges() {
+        assert_eq!(remaining_eta(0, 10, 1, Duration::from_secs(2)), None);
+        assert_eq!(remaining_eta(1, 10, 1, Duration::from_secs(2)), None);
+        assert_eq!(remaining_eta(10, 10, 1, Duration::from_secs(9)), None);
+        let left = remaining_eta(3, 13, 1, Duration::from_secs(1)).unwrap();
+        assert!((left.as_secs_f64() - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn choose_region_switches_between_center_preview_and_zoomed_view() {
+        let plan = UpscalePlan {
+            scale: 4,
+            tile_stride: 192,
+            total_tiles: 41 * 23,
+            out_w: 7728 * 4,
+            out_h: 4347 * 4,
+        };
+        // At Fit (entire image visible): offers centered 768×768 (16-tile) preview patch.
+        let fit = choose_region((0.0, 0.0, 7728.0, 4347.0), (7728.0, 4347.0), (7728, 4347), &plan)
+            .expect("center choice");
+        assert!(!fit.is_view);
+        assert_eq!(fit.tiles, 16);
+        assert_eq!(fit.region.w, 768);
+        assert_eq!(fit.region.h, 768);
+        assert_eq!(fit.region.x, (7728 - 768) / 2);
+        assert_eq!(fit.region.y, (4347 - 768) / 2);
+
+        // Zoomed into a 700×500 detail window: offers Upscale view on that exact crop.
+        let zoom = choose_region(
+            (2000.0, 1000.0, 2700.0, 1500.0),
+            (7728.0, 4347.0),
+            (7728, 4347),
+            &plan,
+        )
+        .expect("view choice");
+        assert!(zoom.is_view);
+        assert_eq!(
+            zoom.region,
+            Region {
+                x: 2000,
+                y: 1000,
+                w: 700,
+                h: 500
+            }
+        );
+        assert_eq!(zoom.tiles, plan.tiles_for(700, 500));
+    }
+
+    #[test]
+    fn crop_rgba_and_sub_rect_align_pixels_exactly() {
+        // 4×3 image where pixel (x, y) stores [x, y, x+y, 255].
+        let mut rgba = Vec::new();
+        for y in 0u8..3 {
+            for x in 0u8..4 {
+                rgba.extend_from_slice(&[x, y, x + y, 255]);
+            }
+        }
+        let r = Region {
+            x: 1,
+            y: 1,
+            w: 2,
+            h: 2,
+        };
+        let cropped = crop_rgba(&rgba, 4, 3, r);
+        assert_eq!(
+            cropped,
+            vec![
+                1, 1, 2, 255, 2, 1, 3, 255, // row y=1
+                1, 2, 3, 255, 2, 2, 4, 255, // row y=2
+            ]
+        );
+        let pic = Rect::new(100.0, 50.0, 400.0, 300.0);
+        let dst = sub_rect(pic, r.normalized(4, 3));
+        assert!((dst.x - 200.0).abs() < 1e-4);
+        assert!((dst.y - 150.0).abs() < 1e-4);
+        assert!((dst.w - 200.0).abs() < 1e-4);
+        assert!((dst.h - 200.0).abs() < 1e-4);
     }
 
     #[test]
@@ -1395,11 +1938,15 @@ mod tests {
     #[test]
     fn default_save_name_and_part_path_preserve_stem() {
         assert_eq!(
-            default_save_name(Path::new("/photos/IMG_001.jpg")),
+            default_save_name(Path::new("/photos/IMG_001.jpg"), false),
             "IMG_001-upscaled.png"
         );
         assert_eq!(
-            default_save_name(Path::new("/photos/noext")),
+            default_save_name(Path::new("/photos/IMG_001.jpg"), true),
+            "IMG_001-upscaled-crop.png"
+        );
+        assert_eq!(
+            default_save_name(Path::new("/photos/noext"), false),
             "noext-upscaled.png"
         );
         assert_eq!(
@@ -1445,11 +1992,12 @@ mod tests {
 
     #[test]
     fn a11y_targets_every_focusable_control() {
-        let v = sample_view();
-        for h in v.focusables() {
-            assert_eq!(target(A11Y_BASE + node(h), &v), Some(h));
+        for v in [sample_view(), sample_choose_view()] {
+            for h in v.focusables() {
+                assert_eq!(target(A11Y_BASE + node(h), &v), Some(h));
+            }
+            assert_eq!(target(A11Y_BASE, &v), None);
         }
-        assert_eq!(target(A11Y_BASE, &v), None);
     }
 
     #[test]
@@ -1461,18 +2009,36 @@ mod tests {
         let he = specular_i18n::langid!("he");
         for (name, lang, rtl) in [("ltr", &en, false), ("he-rtl", &he, true)] {
             specular_i18n::I18n::with_thread_language(lang.clone(), || {
-                let mut dl = DrawList::new(1.0);
-                let mut text = Text::new();
-                let v = sample_view();
-                let d = draw(&mut dl, &mut text, &pal, &v, Some(TexId(1)), pic, area, rtl, 1.0);
-                assert_eq!(d.hits.len(), v.focusables().len());
-                assert!(d.split_line.is_some());
-                for (r, _) in &d.hits {
-                    assert!(d.bar.contains((r.center().0, r.center().1)));
+                for (tag, v, want_split) in [
+                    ("ready", sample_view(), true),
+                    ("choose", sample_choose_view(), false),
+                ] {
+                    let mut dl = DrawList::new(1.0);
+                    let mut text = Text::new();
+                    let d = draw(
+                        &mut dl,
+                        &mut text,
+                        &pal,
+                        &v,
+                        Some(TexId(1)),
+                        pic,
+                        area,
+                        rtl,
+                        1.0,
+                    );
+                    assert_eq!(d.hits.len(), v.focusables().len());
+                    assert_eq!(d.split_line.is_some(), want_split);
+                    for (r, _) in &d.hits {
+                        assert!(d.bar.contains((r.center().0, r.center().1)));
+                    }
+                    let mut tree = super::super::a11y_audit::window((area.w, area.h), 1.0);
+                    a11y(&mut tree, &v, &d, 1.0);
+                    super::super::a11y_audit::expect_clean(
+                        &format!("upscale-{tag}-{name}"),
+                        &tree,
+                        rtl,
+                    );
                 }
-                let mut tree = super::super::a11y_audit::window((area.w, area.h), 1.0);
-                a11y(&mut tree, &v, &d, 1.0);
-                super::super::a11y_audit::expect_clean(&format!("upscale-{name}"), &tree, rtl);
             });
         }
     }

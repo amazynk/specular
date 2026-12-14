@@ -1,6 +1,6 @@
 # machine-drafted, needs native review
 settings-ai-upscale = AI-uppskalning
-settings-ai-upscale-help = Förstora ett foto eller reparera komprimering på begäran — körs aldrig automatiskt när du bläddrar. Välj Skala upp bild… på ett öppet foto för förhandsvisning och för att spara en kopia, eller välj AI-uppskalning i Konvertera och Exportera.
+settings-ai-upscale-help = Förstora ett foto eller reparera komprimering vid behov via Skala upp bild…, Konvertera eller Exportera. Körs aldrig automatiskt.
 settings-ai-upscale-size = Modell
 settings-ai-upscale-size-help = 4× Nomos WebPhoto passar de flesta foton. Real-ESRGAN General v3 är liten och snabb; 4× BHI DAT-2 bevarar den finaste naturliga strukturen.
 settings-ai-upscale-size-recommended = Standard
@@ -36,3 +36,21 @@ upscale-save-failed = Kunde inte spara den uppskalade kopian: { $reason }
 upscale-stop = Stoppa
 upscale-retry = Försök igen
 upscale-done = Klar
+ai-network-off-title = Nätverket är avstängt
+ai-network-off-state = Nätverk av
+ai-open-privacy = Öppna Integritet…
+upscale-progress-eta = Skalar upp med { $model }… { $done } / { $total } · ungefär { $time } kvar
+upscale-large-scaled = Stor bild: { $sw } × { $sh } → { $w } × { $h }. Zooma in för att skala upp ett mindre område.
+upscale-large-same = Stor bild: { $w } × { $h }. Zooma in för att skala upp ett mindre område.
+upscale-preview-center = { $tiles ->
+    [one] Förhandsvisa mitten (1 ruta)
+   *[other] Förhandsvisa mitten ({ $tiles } rutor)
+}
+upscale-upscale-view = { $tiles ->
+    [one] Skala upp vy (1 ruta)
+   *[other] Skala upp vy ({ $tiles } rutor)
+}
+upscale-full-image = { $tiles ->
+    [one] Hela bilden (1 ruta)
+   *[other] Hela bilden ({ $tiles } rutor)
+}

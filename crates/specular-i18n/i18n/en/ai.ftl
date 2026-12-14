@@ -3,7 +3,7 @@
 ## Settings → Local AI
 settings-section-ai = Local AI
 settings-ai-pack = Local AI pack
-settings-ai-pack-help = Optional features that run only on this computer. Nothing they find leaves it. Pick a model for each feature; nothing downloads until you choose it.
+settings-ai-pack-help = Optional features that run locally on this computer. Nothing downloads until you choose it.
 settings-ai-install-from-file = Install from file…
 settings-ai-install-from-file-help = Install model files you copied to this computer, for machines without internet. Each file is checked against the list shipped with { -app-name }.
 settings-ai-install-from-folder = Install from folder…
