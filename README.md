@@ -26,7 +26,7 @@
   <a href="https://github.com/amazynk/specular/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/amazynk/specular/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-7ea6ff?style=flat-square" alt="License: MIT"></a>
   <a href="#formats"><img src="https://img.shields.io/badge/formats-400%2B-5cc98a?style=flat-square" alt="400+ formats"></a>
-  <a href="https://amazynk.com/discord/"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat-square" alt="Chat on Discord"></a>
+  <a href="https://amazynk.com/discord/?source=specular"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat-square" alt="Chat on Discord"></a>
 </p>
 
 </div>
@@ -298,7 +298,7 @@ are the most useful [reports](https://github.com/amazynk/specular/issues/new/cho
 ## Contributing and developing
 
 Questions and ideas go to [Discussions](https://github.com/amazynk/specular/discussions), chat to
-[Discord](https://amazynk.com/discord/), and bugs and format requests to
+[Discord](https://amazynk.com/discord/?source=specular), and bugs and format requests to
 [issues](https://github.com/amazynk/specular/issues/new/choose). Before sending a change, read
 [CONTRIBUTING.md](CONTRIBUTING.md); for building, testing and finding your way around the code,
 read [HACKING.md](HACKING.md). Please report security problems privately, as described in

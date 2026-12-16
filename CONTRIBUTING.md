@@ -3,7 +3,7 @@
 Thanks for helping. Bug reports, sample files, translations and pull requests are all welcome.
 
 - **Questions and ideas:** [GitHub Discussions](https://github.com/amazynk/specular/discussions)
-- **Chat:** [Discord](https://amazynk.com/discord/)
+- **Chat:** [Discord](https://amazynk.com/discord/?source=specular)
 - **Bugs and format requests:** [issues](https://github.com/amazynk/specular/issues/new/choose)
 - **Security problems:** privately, as described in [SECURITY.md](SECURITY.md), never in a public
   issue

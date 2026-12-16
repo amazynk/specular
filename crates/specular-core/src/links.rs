@@ -1,10 +1,10 @@
 //! Web addresses the app opens in the system browser. Opening one is the browser's fetch,
-//! never the app's: nothing here is downloaded, and no tracking parameters are added.
+//! never the app's. The Discord link names the product and carries no user data.
 
 /// The Specular community on Discord (the toolbar's Discord button, the palette and the
 /// About box open it). A page on the project website that forwards to the current invite, so
 /// the invite can change without a new release.
-pub const DISCORD_INVITE: &str = "https://amazynk.com/discord/";
+pub const DISCORD_INVITE: &str = "https://amazynk.com/discord/?source=specular";
 
 /// The page of Pagebara, the PDF viewer and editor by the same people ("Get Pagebara" in
 /// About, the palette and the macOS Help menu open it). Its downloads are on that page: the
@@ -20,10 +20,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discord_invite_is_a_plain_https_link() {
-        assert!(DISCORD_INVITE.starts_with("https://"));
-        // No query or fragment: nothing that could track who clicked.
-        assert!(!DISCORD_INVITE.contains(['?', '#']));
+    fn discord_invite_only_names_the_product() {
+        assert_eq!(
+            DISCORD_INVITE,
+            "https://amazynk.com/discord/?source=specular"
+        );
     }
 
     /// The other apps' links are their pages on the same website, and as plain.

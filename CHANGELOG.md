@@ -6,6 +6,10 @@ All notable changes to Specular are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The community link identifies Specular as the source of a Discord visit.
+
 ## [0.1.7] - 2026-12-14
 
 ### Added

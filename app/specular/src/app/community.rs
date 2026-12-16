@@ -1,6 +1,6 @@
 //! Actions that open a web page in the system browser (the Specular Discord invite, and
 //! the pages of the other apps by the same people). The browser fetches the page; the app
-//! sends nothing and adds no tracking parameters.
+//! adds no user data to these fixed URLs.
 
 use specular_input::Action;
 
@@ -32,7 +32,7 @@ mod tests {
 
     /// Join the Specular Discord (what the toolbar's Discord button, the palette entry and
     /// About's button run; specular-widgets tests that they do) opens exactly the invite
-    /// constant, unchanged: no query added, nothing else.
+    /// constant, unchanged, with only the fixed product name as its source.
     #[test]
     fn discord_button_opens_exactly_the_invite() {
         assert_eq!(
