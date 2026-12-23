@@ -1206,7 +1206,7 @@ impl App {
         let dir = o.path.parent().map(Path::to_path_buf);
         let title = t!("upscale-save-title");
         let tx = self.upscale.tx.clone();
-        self.loader.background("dlg-upscale-save", move |l| {
+        self.loader.background("dlg-upscale-out", move |l| {
             let mut d = rfd::FileDialog::new()
                 .set_title(&title)
                 .add_filter("PNG", &["png"])
@@ -1836,7 +1836,7 @@ impl App {
             o.running = None;
             o.error = Some(t!("error-reason-internal"));
             self.redraw = true;
-        } else if task == "dlg-upscale-save" {
+        } else if task == "dlg-upscale-out" {
             o.saving = false;
             self.redraw = true;
         }

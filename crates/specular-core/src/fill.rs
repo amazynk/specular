@@ -488,7 +488,7 @@ mod tests {
         f3.add(0, 150);
         assert_eq!(f3.wanted_hole(), None, "nobody waits");
         let g3 = Arc::clone(&f3);
-        let filler = specular_thread::spawn("test-fill-across", move || {
+        let filler = specular_thread::spawn("test-fill-cross", move || {
             while g3.wanted().is_none() {
                 g3.wait_change(Duration::from_millis(5));
             }
